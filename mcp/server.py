@@ -50,6 +50,17 @@ try:
 except Exception as _preload_err:    # pragma: no cover - env dependent
     print(f"[geeViz MCP] numpy/pandas preload skipped: {_preload_err!r}",
           file=sys.stderr, flush=True)
+if sys.platform == "win32":
+    # scipy.linalg's Fortran libraries, first used by a tool call (an
+    # xarray DataArray, lidar, an interpolation), asked Windows about stdin
+    # while the main thread was reading it, and waited until the client's
+    # NEXT message arrived: the call timed out, and the one after it was
+    # fine. Only Windows, only over a pipe; loaded here, 0.5 s.
+    try:
+        import scipy.linalg as _scipy_preload  # noqa: F401
+    except Exception as _preload_err:    # pragma: no cover - env dependent
+        print(f"[geeViz MCP] scipy preload skipped: {_preload_err!r}",
+              file=sys.stderr, flush=True)
 
 # ---------------------------------------------------------------------------
 # Audit hook — runtime-level defense that cannot be bypassed from Python.
@@ -6616,11 +6627,20 @@ def _map_control_inner(Map, act, sess, open_browser, filename, _mc_stdout):
         layer_count = len(Map.idDictList) if hasattr(Map, "idDictList") else 0
         print(f"Map exported with {layer_count} layer(s) to {os.path.basename(written_path)}.")
         _note_shown_map(sess, Map, _map_display_name(written_path), _map_file_of(written_path))
-        return json.dumps({
+        result = {
             "path": written_path,
             "layer_count": layer_count,
-                        "message": f"Map exported with {layer_count} layer(s) to {os.path.basename(written_path)}.",
-        })
+            "message": f"Map exported with {layer_count} layer(s) to {os.path.basename(written_path)}.",
+        }
+        # what the user will see that the model did not ask for: a raster
+        # sharp only to some zoom, a service that did not answer the test
+        notes = list(getattr(Map, "export_notes", []) or [])
+        notes += [f"{l['name']}: {w}" for l in passed for w in l.get("warnings") or []]
+        if notes:
+            result["notes"] = notes
+            for note in notes:
+                print(f"  NOTE: {note}")
+        return json.dumps(result)
 
     elif act == "export_layers_json":
         # Serialize all currently-added layers to a JSON file. A separate
@@ -6829,6 +6849,19 @@ def save_session(filename: str = "", format: str = "py",
 _NAMESPACE_BUILTINS = {"ee", "Map", "gv", "gil"}
 
 
+def _skill_for_session(text: str) -> str:
+    """A georest skill, written for a script, as it applies here: ``Map`` is
+    the session's, and importing georest's own would add the layers to a map
+    that map_control never shows."""
+    own = "from georest.view import Map\n"
+    if own not in text:
+        return text
+    return ("**In this session:** `Map` is already defined, and it is the map the user sees: never import another. "
+            "Where the code below ends with `Map.view()`, call `map_control` instead. A map in the chat cannot show "
+            "lidar points (`lidar.LidarPoints`): map the rasters, trees or crowns.\n\n"
+            + text.replace(own, ""))
+
+
 @app.tool(annotations=_READ_ONLY_OPEN)
 def load_skill(name: str) -> str:
     """Load a skill: the tested workflow for one kind of request.
@@ -6848,7 +6881,7 @@ def load_skill(name: str) -> str:
     from geeViz import skills as _skills
 
     try:
-        return _skills.load_skill(name)
+        return _skill_for_session(_skills.load_skill(name))
     except KeyError as e:
         return json.dumps({"error": str(e).strip("'\""),
                            "did_you_mean": _did_you_mean(name, _skills.list_skills())})

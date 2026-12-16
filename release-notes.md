@@ -30,8 +30,32 @@
   `testLayers` and `exportLayerJson` as on the map; these used to ignore
   `styleParams` and draw a black outline.
 
+- `Map.addLayer` takes GeoDataFrames, and Zarr, NetCDF and xarray data, which
+  `Map.addTimeLapse` plays one frame per time step (geoView skin; needs the
+  matching georest).
+- `testLayers` (and so `map_control`'s export) warns about more layers the
+  user would not see: a raster georest draws as one flat color or with no
+  pixel in view, one outside the view the map opens on, and an ArcGIS layer
+  its service draws only closer in than the map opens, such as FEMA's flood
+  zones (zoom 14). The export's answer carries them as `notes`.
+
 ### Fixed
 
+- Layers georest draws (COGs, STAC scenes, vector files, tile archives) were
+  missing from a map exported for a chat: the page asked for them at
+  `http://127.0.0.1`, which there is the visitor's own computer.
+  `Map.export_html` now puts them in the page, as deep as fits 12 MB and
+  45 seconds; `Map.export_notes` names a picture sharp only to some zoom.
+  Lidar points, which only a running server can give, are refused, saying
+  what to map instead.
+- One dropped connection to an ArcGIS or tile service took its layer off an
+  exported map. `testLayers` asks three times, and then keeps the layer with
+  a warning: the visitor's browser asks the service itself.
+- The MCP server's `load_skill` gives georest's skills with the session's
+  `Map`; their code imported georest's own, whose layers `map_control` never
+  shows.
+- On Windows, the first call to use scipy's linear algebra (an xarray
+  DataArray, lidar rasters) in the MCP server hung until the next message.
 - `addWindLayer` and `addWindTimeLapse` with a unit alias (`units="mph"`,
   `"knots"`, `"kph"`) raised `KeyError` building the legend label.
 - `geeViz.hrrr.getHRRR` placed every hour about 0.19 degrees (21 km at
