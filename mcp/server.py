@@ -8,12 +8,26 @@ from __future__ import annotations
 
 import os
 import sys
+import threading as _threading
 print('Importing geeViz MCP Server from', __file__, file=sys.stderr, flush=True)
 # ---------------------------------------------------------------------------
 # CLI argument parsing (before heavy imports so --help is instant)
 # ---------------------------------------------------------------------------
 _SANDBOX_ENABLED: bool | None = None  # will be resolved in main()
-_audit_user_code_active = False  # True only during user code execution in sandbox
+# How many run_code blocks are executing (the sandbox's audit hook guards while
+# any is). A count, not a switch: chats share this process, and a switch let the
+# first block to finish turn the guard off for the ones still running.
+_audit_user_code_active = 0
+_audit_count_lock = _threading.Lock()
+_audit_server_init = False  # True while the server signs in to Earth Engine
+
+
+def _audit_block(step: int) -> None:
+    """Count a run_code block in (+1) or out (-1)."""
+    global _audit_user_code_active
+    with _audit_count_lock:
+        _audit_user_code_active = max(0, _audit_user_code_active + step)
+
 
 # Parse --sandbox / --no-sandbox early so _help can document them
 for _arg in sys.argv[1:]:
@@ -150,8 +164,22 @@ if _SANDBOX_ENABLED:
         "urllib.parse",  # PIL and pandas parse URLs to sniff schemes
         "http.client",   # transient in some SSL init paths
     })
-    # Track whether we're inside the server's own init (allow) or user code (block)
-    _audit_user_code_active = False
+    _AUDIT_GUARDED_EVENTS = frozenset({
+        "import", "os.system", "subprocess.Popen", "os.exec",
+        "os.posix_spawn", "os.spawn", "socket.connect",
+        "socket.gethostbyname", "urllib.Request", "compile",
+        "marshal.load", "marshal.loads", "pickle.find_class", "open",
+    })
+
+    def _user_code_on_stack():
+        """Whether a run_code block's own code is among the callers: a thread
+        it started can still be running after the block itself is over."""
+        f = sys._getframe(2)
+        while f is not None:
+            if f.f_code.co_filename == "<mcp>":
+                return True
+            f = f.f_back
+        return False
 
     def _called_from_trusted_lib():
         """True ONLY if the call is from inside trusted library code with NO user
@@ -253,9 +281,11 @@ if _SANDBOX_ENABLED:
         import socket as _socket
         _socketpair_code = getattr(_socket.socketpair, "__code__", None)
 
-    def _connect_refusal(args):
+    def _connect_refusal(args, running=True):
         """Why this socket.connect must be refused even from trusted code,
-        or None.
+        or None. With no block ``running``, only the georest half applies:
+        the server's own sign-in may ask the metadata service for a token,
+        and nothing of the server's sends georest to an internal address.
 
         Everything under site-packages is "trusted" -- which includes
         georest, a full HTTP client. So user code could call
@@ -287,7 +317,7 @@ if _SANDBOX_ENABLED:
             ip = _ip.ip_address(host.split("%", 1)[0])
         except (ValueError, TypeError):
             return None
-        if ip.is_link_local:
+        if running and ip.is_link_local:
             return (f"Sandbox: connecting to {host} is blocked -- link-local "
                     f"addresses serve cloud metadata (credentials).")
         f = sys._getframe(2)
@@ -304,8 +334,15 @@ if _SANDBOX_ENABLED:
         return None
 
     def _sandbox_audit_hook(event, args):
-        if not _audit_user_code_active:
-            return  # Allow server's own operations
+        if event not in _AUDIT_GUARDED_EVENTS or _audit_server_init:
+            return
+        if not _audit_user_code_active and not _user_code_on_stack():
+            # The server's own operations, or a library call a block left
+            # running in a thread, which looks the same from here.
+            _why = event == "socket.connect" and _connect_refusal(args, running=False)
+            if _why:
+                raise PermissionError(_why)
+            return
         if event == "import":
             mod_name = args[0].split(".")[0] if args[0] else ""
             if mod_name in _AUDIT_BLOCKED_IMPORTS:
@@ -2311,20 +2348,18 @@ def _ensure_ee_initialized():
     GCE metadata server, opens cert bundles, imports helper modules — all
     of these are server-side infrastructure, not user code, and MUST NOT
     trip any deny rule. Prior to this saved/restored context, a race with
-    a concurrent ``_exec`` thread that had flipped ``_audit_user_code_active``
-    to True caused ADC-read PermissionErrors that left ``_initialized``
+    a concurrent ``_exec`` thread that had switched the guard on caused ADC-read PermissionErrors that left ``_initialized``
     False and made every subsequent tool call retry-and-fail the same way
     (austin_geo test 2026-08-04). Any audit fire during EE init is a bug
     — this wrapper guarantees the window is safe.
     """
-    global _initialized, _audit_user_code_active
+    global _initialized, _audit_server_init
     if _initialized:
         return
     with _init_lock:
         if _initialized:
             return
-        _saved_audit = _audit_user_code_active
-        _audit_user_code_active = False
+        _audit_server_init = True
         try:
             _init_ee_credentials()
             # Import geeViz to trigger ee.Initialize
@@ -2349,7 +2384,7 @@ def _ensure_ee_initialized():
                     return None
                 _ee_mod.Initialize = _noop_ee_initialize
         finally:
-            _audit_user_code_active = _saved_audit
+            _audit_server_init = False
 
 
 def _ensure_initialized(session_id: str | None = None):
@@ -4754,7 +4789,6 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
             pass  # loop already closed: nobody is waiting
 
     def _exec():
-        global _audit_user_code_active
         # Route THIS thread's stdout/stderr to the per-call buffers via the
         # thread-local proxy. Other threads in the process (notably the MCP
         # asyncio loop writing JSON-RPC responses) are unaffected — they
@@ -4766,9 +4800,8 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
         # the code runs in: arrays print whole, not elided past 1,000 values.
         _ns["np"].set_printoptions(threshold=sys.maxsize)
         own_codes = set()
+        _audit_block(+1)
         try:
-            if _SANDBOX_ENABLED:
-                _audit_user_code_active = True
             tree = ast.parse(code)
             if tree.body and isinstance(tree.body[-1], ast.Expr):
                 if len(tree.body) > 1:
@@ -4790,7 +4823,7 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
                 except Exception:
                     pass  # the full traceback is never wrong
         finally:
-            _audit_user_code_active = False
+            _audit_block(-1)
             _TL_STDOUT.unregister()
             _TL_STDERR.unregister()
 
