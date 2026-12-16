@@ -336,3 +336,18 @@ def test_a_raster_much_larger_than_the_view_is_deep_around_it(m, tmp_path, monke
     held = doc["layers"][0]["source"]["baked"]
     assert None in held["zooms"].values() and held["maxZoom"] > max(int(z) for z, part in held["zooms"].items() if part is None)
     assert any("'Big' is in detail around where the map opens" in x for x in m.export_notes)
+
+
+def test_a_layer_too_large_with_every_field_says_which_it_lost(m, tmp_path, monkeypatch):
+    gpd = pytest.importorskip("geopandas")
+    from shapely.geometry import Point
+    from geeViz import geeView
+    path = tmp_path / "wells.gpkg"
+    n = 400
+    gpd.GeoDataFrame({"depth": range(n), "log": ["sand clay " * 60] * n},
+                     geometry=[Point(-105 + i / 1e4, 40) for i in range(n)], crs=4326).to_file(path)
+    monkeypatch.setattr(geeView, "_EXPORT_BAKE_BYTES", 120_000)
+    m.addLayer(str(path), {"serve": True, "colorProperty": "depth", "min": 0, "max": n, "palette": ["fff", "000"]}, "Wells")
+    m.export_html(str(tmp_path / "map.html"))
+    (note,) = m.export_notes
+    assert "'Wells'" in note and "does not show log." in note and "outFields" in note

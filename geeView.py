@@ -3374,6 +3374,11 @@ class mapper:
                 of = f" of {near['of']:,}" if near["of"] else ""
                 self.export_notes.append(f"{lay['name']!r} holds only its features around where the map opens "
                                          f"({near['features']:,}{of}): tell the user that moving away shows none.")
+            without = lay["source"].get("without")
+            if without:
+                named = ", ".join(without[:6]) + (f" and {len(without) - 6} more" if len(without) > 6 else "")
+                self.export_notes.append(f"{lay['name']!r} was too large with all its fields: a click on it does not "
+                                         f"show {named}. To keep one, name it in viz['outFields'].")
             if lay["id"] not in deepest or lay["type"] not in ("cog", "cog.timelapse", "tilearchive"):
                 continue
             first = (lay["source"].get("frames") or [lay["source"]])[0]
