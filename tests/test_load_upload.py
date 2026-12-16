@@ -74,3 +74,21 @@ def test_an_unknown_name_lists_what_is_there(session_with_upload):
 def test_the_name_cannot_walk_out_of_the_uploads_folder(session_with_upload):
     out = _run("load_upload('../../../server.py')", session_with_upload)
     assert out["success"] is False
+
+
+def test_a_geotiff_opens_as_a_source_with_its_own_values(session_with_upload):
+    np = pytest.importorskip("numpy")
+    rasterio = pytest.importorskip("rasterio")
+    values = np.arange(2500, dtype="float32").reshape(50, 50)
+    path = os.path.join(srv._BASE_OUTPUT_DIR, session_with_upload, "uploads", "ndvi.tif")
+    with rasterio.open(path, "w", driver="GTiff", width=50, height=50, count=1, dtype="float32", crs="EPSG:32613",
+                       transform=rasterio.transform.from_origin(470000, 4430000, 30, 30)) as out:
+        out.write(values, 1)
+    out = _run(
+        "src = load_upload('NDVI.tiff')\n"
+        "w, s, e, n = src.describe().bounds_4326\n"
+        "a = src.read([w, s, e, n]).data\n"
+        "[src.describe().crs, float(a.min()), float(a.max()), len(load_upload('slc_neighborhoods')['features'])]\n",
+        session_with_upload)
+    assert out["success"], out.get("error")
+    assert out["result"] == ["EPSG:32613", 0.0, 2499.0, 23]
