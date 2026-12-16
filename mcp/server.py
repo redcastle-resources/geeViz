@@ -140,6 +140,9 @@ if _SANDBOX_ENABLED:
         "zipfile", "tarfile", "gzip", "bz2", "lzma",
         # ── Serialization — unpickling can execute arbitrary code ──
         "pickle", "shelve", "dbm", "sqlite3",
+        # Opens files and buckets in C++, which raises no audit event.
+        # pandas and geopandas still read and write Parquet through it.
+        "pyarrow",
         # ── Misc high-risk ──
         "pty", "pipes", "webbrowser", "getpass",
         # Browser automation: a browser it launches is a separate process, so
@@ -180,6 +183,37 @@ if _SANDBOX_ENABLED:
                 return True
             f = f.f_back
         return False
+
+    from geeViz.mcp import _read_guard
+    _read_guard.hide_process()
+
+    def _opener():
+        """The file of the code that asked for a file: the nearest caller that
+        is neither this sandbox nor the standard library. None when there is
+        none, which is the server itself."""
+        f = sys._getframe(2)
+        while f is not None:
+            fn = f.f_code.co_filename.replace("\\", "/").lower()
+            if "<mcp>" in fn or "<frozen importlib" in fn or "site-packages" in fn or (
+                    "geeviz/" in fn and "geeviz/mcp/" not in fn):
+                return fn
+            f = f.f_back
+        return None
+
+    def _open_refusal(path, mode, flags):
+        """Why this open() is refused whoever makes it, or None. A library on
+        the stack says nothing about who chose the path:
+        ``pd.read_csv("/proc/self/environ")`` is pandas opening it."""
+        opener = _opener()
+        if opener is None or "<frozen importlib" in opener:
+            return None
+        if _read_guard.secret_file(path) and "/google/auth/" not in opener and "/google/oauth2/" not in opener:
+            return f"Sandbox: file access to '{path}' is blocked (sensitive path)."
+        writing = (set(mode) & set("wax+")) if isinstance(mode, str) else (flags or 0) & (os.O_WRONLY | os.O_RDWR)
+        if writing and "geeviz/" not in opener and "/georest/" not in opener \
+                and _read_guard.code_file(path, _BASE_OUTPUT_DIR):
+            return f"Sandbox: writing to '{path}' is blocked. Save files with save_file()."
+        return None
 
     def _called_from_trusted_lib():
         """True ONLY if the call is from inside trusted library code with NO user
@@ -434,12 +468,9 @@ if _SANDBOX_ENABLED:
             # Blocking it turns EE init into a hard failure every session.
             #
             # Compromise: allow trusted-lib callers to read anything (they
-            # need ADC, cert bundles, metadata files, tzdata, etc), but
-            # keep the deny-list for user-initiated calls. Attackers that
-            # tried ``pd.read_csv('/proc/self/environ')`` still get caught
-            # because the walker sees the user's ``<mcp>`` frame above
-            # pandas. Attackers that call ``open('/etc/shadow')`` directly
-            # still get caught because <mcp> is the immediate caller.
+            # need ADC, cert bundles, metadata files, tzdata, etc) except
+            # what _open_refusal names, and keep the deny-list below for
+            # opens made directly by the block.
             try:
                 _p = args[0] if args else None
                 _mode = args[1] if len(args) > 1 else None
@@ -448,12 +479,14 @@ if _SANDBOX_ENABLED:
                     return
                 if _p is None:
                     return
+                _why = _open_refusal(_p, _mode, args[2] if len(args) > 2 else None)
+                if _why:
+                    raise PermissionError(_why)
                 # Trusted callers (google.auth reading ADC, ee reading
                 # tzdata, plotly reading templates, etc.) bypass path
-                # checks. The trust check already excludes user (<mcp>)
-                # frames — so a user chain smuggling a bad path INTO a
-                # trusted helper still trips the deny-list because the
-                # walker returns False on the <mcp> frame it finds first.
+                # the checks below. They do not bypass _open_refusal: the
+                # walker stops at the first trusted frame, so it never sees
+                # the block that handed that library the path.
                 if _called_from_trusted_lib():
                     return
                 # Normalize to a plain string for comparison.
@@ -3152,7 +3185,7 @@ _BLOCKED_MODULES = frozenset({
     "pydoc", "pkgutil",
     # ── Archives / serialization ──
     "zipfile", "tarfile", "gzip", "bz2", "lzma",
-    "pickle", "shelve", "dbm", "sqlite3",
+    "pickle", "shelve", "dbm", "sqlite3", "pyarrow",
     # ── Misc ──
     "pty", "pipes", "webbrowser", "getpass",
     # Browser automation: a browser it launches is a separate process, so
@@ -3364,7 +3397,7 @@ _BLOCKED_MODULE_ATTRS = frozenset({
     "aiohttp", "httplib2", "websocket", "smtplib", "ftplib",
     "importlib", "marshal", "runpy", "zipimport", "builtins", "ctypes",
     "pickle", "shelve", "dbm", "sqlite3", "multiprocessing",
-    "threading", "webbrowser", "getpass", "mmap",
+    "threading", "webbrowser", "getpass", "mmap", "pyarrow",
     "pydoc", "pkgutil",
 })
 
@@ -4800,6 +4833,8 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
         # the code runs in: arrays print whole, not elided past 1,000 values.
         _ns["np"].set_printoptions(threshold=sys.maxsize)
         own_codes = set()
+        if _SANDBOX_ENABLED:
+            _read_guard.install(_BASE_OUTPUT_DIR)
         _audit_block(+1)
         try:
             tree = ast.parse(code)
