@@ -4,6 +4,11 @@
 
 ### Added
 
+- `search_codebase` finds georest too, by the path to import it from
+  (`georest.multidim.open_multidim`); "netcdf", "lidar" or "pmtiles" used to
+  answer that nothing exists.
+- A dask-backed xarray (`xr.open_zarr(url)`) computes and maps in the MCP
+  sandbox.
 - `Map.addLayer` colors a vector by one of its properties, with a class
   legend: `classProperty` plus `class_values`, `class_names` and
   `class_palette` lists (for example sample points by stratum). The legend

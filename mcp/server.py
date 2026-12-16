@@ -64,6 +64,24 @@ if sys.platform == "win32":
         print(f"[geeViz MCP] scipy preload skipped: {_preload_err!r}",
               file=sys.stderr, flush=True)
 
+if _SANDBOX_ENABLED:
+    # dask names its work by pickling it, and unpickles the result only to see
+    # that it can. The sandbox refuses every unpickle, so a dask-backed xarray
+    # (``xr.open_zarr(url)``) could not be computed or mapped: "cannot be
+    # deterministically hashed". Nothing uses what that check loads, so here
+    # dask goes without it; the refusal itself is untouched.
+    try:
+        import importlib as _importlib
+        import types as _types
+        _dask_tokenize = _importlib.import_module("dask.tokenize")
+        _dask_tokenize.pickle = _types.SimpleNamespace(
+            dumps=_dask_tokenize.pickle.dumps,
+            PickleBuffer=_dask_tokenize.pickle.PickleBuffer,
+            loads=lambda *_a, **_k: None)
+    except Exception as _preload_err:    # pragma: no cover - env dependent
+        print(f"[geeViz MCP] dask not prepared for the sandbox: {_preload_err!r}",
+              file=sys.stderr, flush=True)
+
 # ---------------------------------------------------------------------------
 # Audit hook — runtime-level defense that cannot be bypassed from Python.
 # Catches os.system, subprocess.Popen, open(), exec(), import of blocked
