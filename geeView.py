@@ -173,6 +173,53 @@ def _command_to_data(cmd):
     raise ValueError("Cannot put the map command {!r} in a map document".format(cmd))
 
 
+def _geojson_extent(item):
+    """(bounds, drawn, shapeless) of GeoJSON data: its (w, s, e, n) or None,
+    and how many of its features have a shape and how many have none."""
+    box, drawn, shapeless = [180.0, 90.0, -180.0, -90.0], 0, 0
+
+    def _walk(c):
+        if not c:
+            return False
+        if isinstance(c[0], (int, float)):
+            box[0], box[1], box[2], box[3] = min(box[0], c[0]), min(box[1], c[1]), max(box[2], c[0]), max(box[3], c[1])
+            return True
+        return any([_walk(x) for x in c])
+
+    def _shape(g):
+        g = g or {}
+        return any([_shape(x) for x in g.get("geometries") or []]) or _walk(g.get("coordinates"))
+
+    item = item if isinstance(item, dict) else {}
+    kind = item.get("type")
+    for f in item.get("features") or [] if kind == "FeatureCollection" else [item] if kind else []:
+        if _shape(f.get("geometry") if f.get("type") == "Feature" else f):
+            drawn += 1
+        else:
+            shapeless += 1
+    return (tuple(box) if drawn else None), drawn, shapeless
+
+
+def _opening_view(doc):
+    """The command that opens a map document on its own layers, or None when
+    something already sets the view or no visible layer says where it is. A
+    GeoTIFF on a map nobody centered was a speck on the whole United States."""
+    if doc.get("view") or any(c[0] in ("setCenter", "centerObject", "synchronousCenterObject") for c in doc["commands"]):
+        return None
+    boxes = []
+    for layer in doc["layers"]:
+        source = layer.get("source") or {}
+        if layer.get("visible", True):
+            boxes.append(source.get("bounds") or _geojson_extent(source.get("geojson"))[0])
+    boxes = [b for b in boxes if b and len(b) == 4]
+    if not boxes:
+        return None
+    w, s, e, n = (f(b[i] for b in boxes) for i, f in enumerate((min, min, max, max)))
+    w, e = (w, e) if e - w >= 0.01 else ((w + e) / 2 - 0.005, (w + e) / 2 + 0.005)  # a point: its neighborhood
+    s, n = (s, n) if n - s >= 0.01 else ((s + n) / 2 - 0.005, (s + n) / 2 + 0.005)
+    return ["synchronousCenterObject", {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}]
+
+
 def _write_map_document(run_dir, token, doc_json, now=None):
     """Write a geoView map's document beside the run scripts and return its
     path, removing documents not rewritten for a week.
@@ -2975,6 +3022,9 @@ class mapper:
             srv = _geoview_server()
             doc["cog"] = {"base": _colab_base(srv.port) or srv.base}
         doc["commands"] = [_command_to_data(c) for c in self.mapCommandList]
+        opening = _opening_view(doc)
+        if opening:
+            doc["commands"].insert(0, opening)
         doc["commands"].append(["setGlobal", "queryWindowMode", self.queryWindowMode])
         if self.turnOffLayersWhenTimeLapseIsOn is not None:
             doc["commands"].append(["setProperty", "turnOffLayersWhenTimeLapseIsOn", bool(self.turnOffLayersWhenTimeLapseIsOn)])
@@ -4633,8 +4683,25 @@ class mapper:
                         result["warnings"] = [hidden]
                 return result
             if ee_obj is None:
-                # GeoJSON layers — no ee object to test
-                return {"name": name, "status": "ok", "error": None}
+                # GeoJSON layers: nothing to ask a server, but a feature with
+                # no shape is not drawn (weather alerts issued for forecast
+                # zones have none: 17 alerts made an empty map that passed)
+                try:
+                    item = json.loads(idDict.get("item") or "{}")
+                    if "geojsonUrl" in item:
+                        return {"name": name, "status": "ok", "error": None}
+                    bounds, drawn, shapeless = _geojson_extent(item)
+                except Exception:
+                    return {"name": name, "status": "ok", "error": None}  # a check, never a failure
+                if not drawn:
+                    said = [f"Nothing is drawn: none of this layer's {shapeless} feature(s) has a shape. The user sees "
+                            "an empty map." if shapeless else "Nothing is drawn: this layer has no features."]
+                else:
+                    said = _out_of_view(bounds)
+                    if shapeless:
+                        said = [f"{shapeless} of this layer's {drawn + shapeless} features have no shape and are not "
+                                "on the map: say so, or get their shapes."] + said
+                return {"name": name, "status": "ok", "error": None, **({"warnings": said} if said else {})}
             # Build viz params for getMapId — only pass recognized keys
             map_viz = _ee_viz_params(viz)
             warnings = []

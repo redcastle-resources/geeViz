@@ -37,7 +37,11 @@
   user would not see: a raster georest draws as one flat color or with no
   pixel in view, one outside the view the map opens on, and an ArcGIS layer
   its service draws only closer in than the map opens, such as FEMA's flood
-  zones (zoom 14). The export's answer carries them as `notes`.
+  zones (zoom 14). The export's answer carries them as `notes`. It also warns
+  about GeoJSON features with no shape, which are not drawn: most weather
+  alerts are issued for forecast zones and have none.
+- A geoView map nobody centered opens on its own layers (GeoTIFFs, GeoJSON,
+  tables) instead of the whole United States.
 
 ### Fixed
 

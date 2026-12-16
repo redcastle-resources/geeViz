@@ -236,3 +236,62 @@ def test_a_service_layer_that_draws_only_closer_in_warns(m, monkeypatch):
     m.mapCommandList = []  # nothing says where it opens: nothing to judge
     (layer,) = m.testLayers()["layers"]
     assert "warnings" not in layer
+
+
+def _feature(geometry):
+    return {"type": "Feature", "geometry": geometry, "properties": {}}
+
+
+SQUARE = {"type": "Polygon", "coordinates": [[[-105, 40], [-104, 40], [-104, 41], [-105, 41], [-105, 40]]]}
+
+
+@pytest.mark.parametrize("shapes, says", [
+    ([None, None], "none of this layer's 2"),
+    ([{"type": "MultiPolygon", "coordinates": []}], "none of this layer's 1"),
+    ([], "has no features"),
+    ([SQUARE, None, None], "2 of this layer's 3 features have no shape"),
+    ([SQUARE, {"type": "GeometryCollection", "geometries": [SQUARE]}], None),
+])
+def test_features_with_no_shape_warn(m, shapes, says):
+    """17 weather alerts, all issued for forecast zones, made an empty map
+    that passed the layer check."""
+    m.addLayer({"type": "FeatureCollection", "features": [_feature(g) for g in shapes]}, {}, "Alerts")
+    r = m.testLayers()["layers"][0]
+    assert r["status"] == "ok"
+    assert (says in " ".join(r["warnings"])) if says else not r.get("warnings")
+
+
+def test_geojson_outside_the_opening_view_warns(m):
+    m.addLayer({"type": "FeatureCollection", "features": [_feature(SQUARE)]}, {}, "There")
+    m.setCenter(-80, 25, 9)
+    assert "outside the view" in m.testLayers()["layers"][0]["warnings"][0]
+
+
+def _opens_on(m):
+    return [c for c in m._build_document()["commands"] if c[0] in ("setCenter", "synchronousCenterObject")]
+
+
+def test_a_map_nobody_centered_opens_on_its_layers(m, cogs):
+    """A GeoTIFF link was a speck on a map of the whole United States."""
+    m.addLayer(cogs["landcover"]["2019"], {}, "Land cover")
+    w, s, e, n = m._build_document()["layers"][0]["source"]["bounds"]
+    (name, box), = _opens_on(m)
+    assert name == "synchronousCenterObject" and box["coordinates"][0][0] == [w, s] and box["coordinates"][0][2] == [e, n]
+
+
+def test_the_view_that_was_asked_for_stays(m, cogs):
+    m.addLayer(cogs["landcover"]["2019"], {}, "Land cover")
+    m.setCenter(-100, 40, 5)
+    assert _opens_on(m) == [["setCenter", -100, 40, 5]]
+
+
+def test_a_map_of_one_point_opens_on_its_neighborhood(m):
+    m.addLayer({"type": "FeatureCollection", "features": [_feature({"type": "Point", "coordinates": [-105, 40]})]}, {}, "Here")
+    (_, box), = _opens_on(m)
+    w, e = box["coordinates"][0][0][0], box["coordinates"][0][1][0]
+    assert e - w == pytest.approx(0.01)
+
+
+def test_layers_that_do_not_say_where_they_are_leave_the_default_view(m):
+    m.addLayer(ee.Image(1), {"min": 0, "max": 1}, "One")
+    assert _opens_on(m) == []
