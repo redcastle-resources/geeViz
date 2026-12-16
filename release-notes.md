@@ -40,6 +40,8 @@
   zones (zoom 14). The export's answer carries them as `notes`. It also warns
   about GeoJSON features with no shape, which are not drawn: most weather
   alerts are issued for forecast zones and have none.
+- GeoJSON given as data gets the class legend or color ramp its
+  `classProperty` or `colorProperty` asks for; it had one swatch.
 - A geoView map nobody centered opens on its own layers (GeoTIFFs, GeoJSON,
   tables) instead of the whole United States.
 

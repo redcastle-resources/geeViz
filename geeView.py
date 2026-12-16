@@ -173,6 +173,20 @@ def _command_to_data(cmd):
     raise ValueError("Cannot put the map command {!r} in a map document".format(cmd))
 
 
+#: viz keys that color GeoJSON by its properties, read by georest
+_BY_PROPERTY = ("classProperty", "colorProperty", "styleProperty", "styles", "chartField")
+
+
+def _by_property(item, viz, name):
+    """``viz`` as georest completes it for GeoJSON colored by a property: the
+    legend its classes or ramp need (alerts colored by severity had one red
+    swatch), or ValueError for a property the features do not have."""
+    from georest.view._map import mapper as _GeorestMap
+    m = _GeorestMap()
+    m.addLayer(item, {k: v for k, v in viz.items() if k != "layerType"}, name)
+    return {**(m._doc["layers"][-1].get("viz") or {}), **({"opacity": viz["opacity"]} if "opacity" in viz else {})}
+
+
 def _geojson_extent(item):
     """(bounds, drawn, shapeless) of GeoJSON data: its (w, s, e, n) or None,
     and how many of its features have a shape and how many have none."""
@@ -1872,6 +1886,8 @@ class mapper:
             idDict["function"] = "addSerializedLayer"
         # Handle passing in geojson vector layers
         else:
+            if self.skin != "original" and "geojsonUrl" not in image and any(viz.get(k) is not None for k in _BY_PROPERTY):
+                viz = _by_property(image, viz, name)
             idDict["item"] = json.dumps(image)
             viz["layerType"] = "geoJSONVector"
             idDict["function"] = "addLayer"

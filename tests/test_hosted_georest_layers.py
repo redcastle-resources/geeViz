@@ -295,3 +295,17 @@ def test_a_map_of_one_point_opens_on_its_neighborhood(m):
 def test_layers_that_do_not_say_where_they_are_leave_the_default_view(m):
     m.addLayer(ee.Image(1), {"min": 0, "max": 1}, "One")
     assert _opens_on(m) == []
+
+
+def test_geojson_colored_by_a_property_gets_its_legend(m):
+    alerts = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "geometry": SQUARE, "properties": {"severity": s, "wind": w}} for s, w in (("Severe", 40), ("Minor", 10))]}
+    m.addLayer(alerts, {"classProperty": "severity", "class_values": ["Severe", "Minor"],
+                        "class_palette": ["d62728", "#ffd700"], "fillOpacity": 0.3, "opacity": 0.5}, "Alerts")
+    m.addLayer(alerts, {"colorProperty": "wind"}, "Wind")
+    classes, ramp = m._build_document()["layers"]
+    assert classes["viz"]["legend"]["items"] == [{"label": "Severe", "color": "#d62728"}, {"label": "Minor", "color": "#ffd700"}]
+    assert classes["viz"]["fillOpacity"] == 0.3 and 0.5 in (classes.get("opacity"), classes["viz"].get("opacity"))
+    assert ramp["viz"]["legend"]["min"] == 10
+    with pytest.raises(ValueError, match="not a property"):
+        m.addLayer(alerts, {"classProperty": "severty", "class_values": ["Severe"], "class_palette": ["d62728"]}, "Typo")
