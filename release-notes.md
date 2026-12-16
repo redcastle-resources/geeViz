@@ -51,7 +51,9 @@
   missing from a map exported for a chat: the page asked for them at
   `http://127.0.0.1`, which there is the visitor's own computer.
   `Map.export_html` now puts them in the page, as deep as fits 12 MB and
-  45 seconds; `Map.export_notes` names a picture sharp only to some zoom.
+  45 seconds: a layer much larger than the view the map opens on is sharp
+  there and coarse elsewhere, and a large vector file gives its features
+  there. `Map.export_notes` says what the page leaves out.
   Lidar points, which only a running server can give, are refused, saying
   what to map instead.
 - One dropped connection to an ArcGIS or tile service took its layer off an
@@ -62,6 +64,8 @@
   shows.
 - On Windows, the first call to use scipy's linear algebra (an xarray
   DataArray, lidar rasters) in the MCP server hung until the next message.
+- On Windows, the sandbox refused Zarr, NetCDF, PMTiles and GeoParquet links
+  as connections to this machine: Python's own asyncio loop starts with one.
 - `addWindLayer` and `addWindTimeLapse` with a unit alias (`units="mph"`,
   `"knots"`, `"kph"`) raised `KeyError` building the legend label.
 - `geeViz.hrrr.getHRRR` placed every hour about 0.19 degrees (21 km at

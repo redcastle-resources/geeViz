@@ -55,9 +55,11 @@ if sys.platform == "win32":
     # xarray DataArray, lidar, an interpolation), asked Windows about stdin
     # while the main thread was reading it, and waited until the client's
     # NEXT message arrived: the call timed out, and the one after it was
-    # fine. Only Windows, only over a pipe; loaded here, 0.5 s.
+    # fine. Only Windows, only over a pipe; loaded here, 0.5 s. A warm-up
+    # where scipy is installed, not a dependency: it is in an extra.
     try:
-        import scipy.linalg as _scipy_preload  # noqa: F401
+        import importlib as _importlib
+        _importlib.import_module("scipy.linalg")
     except Exception as _preload_err:    # pragma: no cover - env dependent
         print(f"[geeViz MCP] scipy preload skipped: {_preload_err!r}",
               file=sys.stderr, flush=True)
@@ -224,6 +226,15 @@ if _SANDBOX_ENABLED:
         # (empty stdout, no namespace mutation, no file writes).
         return True
 
+    # Windows has no socketpair: Python makes one by connecting a socket to
+    # its own listener on 127.0.0.1, and every asyncio loop starts with one.
+    # The georest readers that run on asyncio (Zarr, NetCDF, PMTiles and
+    # GeoParquet by URL) were refused there as connections to this machine.
+    _socketpair_code = None
+    if sys.platform == "win32":
+        import socket as _socket
+        _socketpair_code = getattr(_socket.socketpair, "__code__", None)
+
     def _connect_refusal(args):
         """Why this socket.connect must be refused even from trusted code,
         or None.
@@ -243,8 +254,12 @@ if _SANDBOX_ENABLED:
           esriLib applies before delegating to it.
 
         Loopback stays open to other trusted libraries: kaleido talks to
-        its own local Chromium over it.
+        its own local Chromium over it. On Windows it is open to the
+        standard library's own ``socketpair`` too, which connects only to
+        the listener it just made.
         """
+        if _socketpair_code is not None and sys._getframe(2).f_code is _socketpair_code:
+            return None
         try:
             import ipaddress as _ip
             addr = args[1] if len(args) > 1 else None

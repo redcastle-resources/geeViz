@@ -234,6 +234,36 @@ def _opening_view(doc):
     return ["synchronousCenterObject", {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}]
 
 
+def _opens_over(doc):
+    """(w, s, e, n) a map document opens on, or None when its commands do not
+    say (a center with no zoom)."""
+    import math
+    zoom = None
+    for c in reversed(doc["commands"]):
+        if c[0] == "mapSetZoom" and zoom is None:
+            zoom = c[1]
+        elif c[0] in ("setCenter", "centerObject", "synchronousCenterObject"):
+            if c[0] == "setCenter":
+                lng, lat = float(c[1]), float(c[2])
+                zoom = zoom if zoom is not None else c[3] if len(c) > 3 else None
+                box = None
+            else:
+                box = _geojson_extent(c[1] if len(c) > 1 else None)[0]
+                if box is None:
+                    return None
+                lng, lat = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            shrink = math.cos(math.radians(lat))
+            if zoom is None:
+                if box is None:
+                    return None
+                # the closest zoom that fits the box in a map of about 1,280 by 700 pixels
+                across = max((box[2] - box[0]) / 5, (box[3] - box[1]) / shrink / 2.7, 1e-6)
+                zoom = min(max(math.floor(math.log2(360 / across)), 0), 21)
+            half = 360 / 2 ** zoom * 2.5  # a 1,280 px wide map, half of it
+            return (lng - half, lat - half * shrink, lng + half, lat + half * shrink)
+    return None
+
+
 def _write_map_document(run_dir, token, doc_json, now=None):
     """Write a geoView map's document beside the run scripts and return its
     path, removing documents not rewritten for a week.
@@ -3337,8 +3367,13 @@ class mapper:
         for lay in served:  # wind particles read u and v no deeper than their own ceiling
             zooms = [z for z in (lay["source"].get("maxZoom"), lay["viz"].get("windMaxTileZoom")) if z is not None]
             deepest[lay["id"]] = min(zooms) if zooms else None
-        baked = bake(doc, inline=True, max_bytes=room, max_seconds=_EXPORT_BAKE_SECONDS)
+        baked = bake(doc, inline=True, max_bytes=room, max_seconds=_EXPORT_BAKE_SECONDS, view=_opens_over(doc))
         for lay in baked["layers"]:
+            near = lay["source"].get("near")
+            if near and (near["of"] is None or near["features"] < near["of"]):
+                of = f" of {near['of']:,}" if near["of"] else ""
+                self.export_notes.append(f"{lay['name']!r} holds only its features around where the map opens "
+                                         f"({near['features']:,}{of}): tell the user that moving away shows none.")
             if lay["id"] not in deepest or lay["type"] not in ("cog", "cog.timelapse", "tilearchive"):
                 continue
             first = (lay["source"].get("frames") or [lay["source"]])[0]
@@ -3346,6 +3381,13 @@ class mapper:
                 raise ValueError(f"{lay['name']!r} starts too deep to put in a saved map (its first zoom alone is "
                                  f"more tiles than the page may hold). Map a smaller area of it.")
             top = first["baked"]["maxZoom"]
+            held = first["baked"].get("zooms") or {}
+            if held and None not in held.values():
+                self.export_notes.append(f"{lay['name']!r} is on this map only around where it opens: tell the user "
+                                         f"that moving away shows none of it.")
+            elif held and top > max(z for z, part in held.items() if part is None):
+                self.export_notes.append(f"{lay['name']!r} is in detail around where the map opens and coarse "
+                                         f"(zoom {max(z for z, part in held.items() if part is None)}) elsewhere.")
             if deepest[lay["id"]] is not None and top < deepest[lay["id"]]:
                 self.export_notes.append(f"{lay['name']!r} is sharp to zoom {top}; closer in than that it is the "
                                          f"same picture enlarged.")

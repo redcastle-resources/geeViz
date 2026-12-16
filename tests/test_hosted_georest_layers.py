@@ -309,3 +309,30 @@ def test_geojson_colored_by_a_property_gets_its_legend(m):
     assert ramp["viz"]["legend"]["min"] == 10
     with pytest.raises(ValueError, match="not a property"):
         m.addLayer(alerts, {"classProperty": "severty", "class_values": ["Severe"], "class_palette": ["d62728"]}, "Typo")
+
+
+@pytest.mark.parametrize("center, box", [
+    (lambda m: m.setCenter(-105, 40, 9), (-105 - 360 / 512 * 2.5, -105 + 360 / 512 * 2.5)),
+    (lambda m: m.centerObject([-106, 39, -104, 41]), (-105 - 360 / 256 * 2.5, -105 + 360 / 256 * 2.5)),
+    (lambda m: m.centerObject([-106, 39, -104, 41], 9), (-105 - 360 / 512 * 2.5, -105 + 360 / 512 * 2.5)),
+])
+def test_the_view_a_map_opens_on(m, cogs, center, box):
+    m.addLayer(cogs["landcover"]["2019"], {}, "Land cover")
+    center(m)
+    w, _, e, _ = gv._opens_over(m._build_document())
+    assert (w, e) == pytest.approx(box)
+
+
+def test_a_raster_much_larger_than_the_view_is_deep_around_it(m, tmp_path, monkeypatch):
+    from georest.cog import write_cog
+    from rasterio.transform import from_origin
+    a = np.random.default_rng(0).integers(1, 250, (1, 3000, 3000)).astype("uint8")
+    path = write_cog(a, str(tmp_path / "big.tif"), from_origin(-760000.0, 1990000.0, 30, 30), "EPSG:5070")
+    monkeypatch.setattr(gv, "_EXPORT_BAKE_BYTES", 7_000_000)
+    m.addLayer(path, {"min": 0, "max": 250, "palette": ["000000", "ffffff"]}, "Big")
+    w, s, e, n = m._build_document()["layers"][0]["source"]["bounds"]
+    m.setCenter((w + e) / 2, (s + n) / 2, 13)
+    _, doc = exported(m, tmp_path)
+    held = doc["layers"][0]["source"]["baked"]
+    assert None in held["zooms"].values() and held["maxZoom"] > max(int(z) for z, part in held["zooms"].items() if part is None)
+    assert any("'Big' is in detail around where the map opens" in x for x in m.export_notes)
