@@ -4639,19 +4639,22 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
     # mapper instance with the module, breaking Map.addLayer/clearMap/etc.
     try:
         _tree = ast.parse(code)
-        _stripped = []
+        _stripped, _cut = [], False
         for node in _tree.body:
-            skip = False
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for alias in node.names:
-                    bound_name = alias.asname or alias.name.split(".")[-1]
-                    if bound_name in ("ee", "Map", "gv", "gil", "sal", "cl", "tl", "rl", "gm", "palettes", "save_file",
-                                      "load_upload", "list_uploads"):
-                        skip = True
-                        break
-            if not skip:
-                _stripped.append(node)
-        if len(_stripped) < len(_tree.body):
+                # Only those names: the line may import others too
+                # (``import pandas as pd, rasterio, ee``).
+                kept = [alias for alias in node.names
+                        if (alias.asname or alias.name.split(".")[-1]) not in (
+                            "ee", "Map", "gv", "gil", "sal", "cl", "tl", "rl", "gm", "palettes", "save_file",
+                            "load_upload", "list_uploads")]
+                if len(kept) < len(node.names):
+                    _cut = True
+                    if not kept:
+                        continue
+                    node.names = kept
+            _stripped.append(node)
+        if _cut:
             _tree.body = _stripped
             code = ast.unparse(_tree)
     except SyntaxError:
