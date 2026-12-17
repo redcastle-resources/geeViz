@@ -134,13 +134,16 @@ def test_the_agent_still_installs_the_extra():
 # pyogrio (pip install geeViz[mcp])" without them.
 OPTIONAL_USERS = {
     "vector_convert.py": ({"geopandas", "pyogrio"}, "pip install geeViz[mcp]"),
+    # checks what pyogrio opens for a run_code block, where it is installed;
+    # nothing to tell the user where it is not
+    "_read_guard.py": ({"pyogrio"}, None),
 }
 
 
 def test_optional_users_stay_optional():
     """The allowance above holds only while the module keeps its side of
     it: no module-level import of the package, and an ImportError guard
-    that tells the user what to install."""
+    that tells the user what to install (None: nothing to install)."""
     for name, (pkgs, hint) in OPTIONAL_USERS.items():
         [f] = [p for p in (ROOT / "geeViz").rglob(name) if "/tests/" not in str(p).replace("\\", "/")]
         src = f.read_text(encoding="utf-8")
@@ -158,7 +161,7 @@ def test_optional_users_stay_optional():
             for n in ast.walk(tree) if isinstance(n, ast.Try) for h in n.handlers
         )
         assert guarded, f"{name} no longer guards {pkgs} with an ImportError handler"
-        assert hint in src, f"{name} no longer tells the user to run {hint!r}"
+        assert hint is None or hint in src, f"{name} no longer tells the user to run {hint!r}"
 
 
 def test_nothing_in_geeviz_imports_the_repl_packages():
