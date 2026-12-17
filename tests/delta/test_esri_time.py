@@ -45,9 +45,8 @@ def test_an_esri_timelapse_plays_with_no_earth_engine(live_map):
     page = live_map(build, setup=setup, wait_layers=False)
     wait_for(page, "() => __delta.store.get().layers.length === 1")
     l = layer(page)
-    assert l["kind"] == "esri.timelapse" and l["visible"] is False
-    # timelapses start off; turning one on loads its frames
-    page.evaluate("(id) => __delta.store.update(s => ({...s, layers: s.layers.map(x => x.id === id ? {...x, visible: true} : x)}), 'test')", l["id"])
+    # added visible, so it opens on and loads its frames
+    assert l["kind"] == "esri.timelapse" and l["visible"] is True
     wait_for(page, "() => { const l = __delta.store.get().layers[0]; return l.timelapse && l.timelapse.loaded; }")
     time.sleep(2)
     # only the year shown and the next two are asked for, as 1024 px blocks
