@@ -185,16 +185,31 @@ The tools are organized into categories:
 |----------|-------|
 | **Code Execution** | `run_code` — persistent REPL with `ee`, `Map`, `gv`, `gil`, `sal`, `edw`, `tl`, `rl`, `cl`, `palettes`, `pd`/`pandas`, `np`/`numpy` pre-loaded (plus `gm` when the optional Google Maps dep is installed); `save_session` — export as `.py` or `.ipynb`, with backward slicing to drop dead code by default |
 | **API Introspection** | `search_codebase` — unified search across function signatures, module members, reference dictionaries, and example scripts (AST-indexed for geeViz, live for `ee` / `pandas` / `numpy` and anything else the REPL has loaded, zero import cost) |
-| **Dataset Discovery** | `search_datasets` — keyword search across official & community catalogs |
-| **Asset Inspection** | `inspect_asset` — bands, CRS, scale, date range, properties |
-| **Map Control** | `map_control` — view, export, preview per-layer tiles, list layers, or clear the interactive map |
+| **Dataset Discovery** | `search_datasets` — keyword search across official & community catalogs, BigQuery, and (through georest) STAC catalogs, Source Cooperative, the Forest Service EDW, ArcGIS Online and ScienceBase |
+| **Asset Inspection** | `inspect_asset` — bands, CRS, scale, date range, properties; for data outside Earth Engine (a URL, a search result, a local file) georest reads it |
+| **Map Control** | `map_control` — add a layer by reference, view, export, preview per-layer tiles, list layers, or clear the interactive map |
 | **Exports & Asset Management** | `export_image` — to asset / Drive / Cloud Storage; `manage_asset` — delete / copy / move / create / update ACL |
-| **Forest Service Data** | `search_fia` — find FIA attributes, grouping variables, or evaluations offline; `fia_estimate` — a design-based estimate with its sampling error; `lcms_summary` — LCMS land cover / land use / change areas |
-| **Environment** | `env_info` — versions, namespace, project info; `view_output` — read back a saved raster (PNG/GIF/JPEG/WebP) as an inline image |
+| **Environment** | `env_info` — versions, namespace, project info, which credentials are set; `view_output` — an image inline, a table's every row, text, or an HTML page's title and screenshot |
+| **Skills** | `load_skill` — tested workflows for one kind of request each, geeViz's and georest's |
+
+FIA estimates and LCMS summaries are tools of georest's MCP server (`georest-mcp`), which pairs with this one: attach both, and `load_skill("fia")` has the workflow.
 
 Charting (`cl.summarize_and_chart()`), thumbnails (`tl.generate_thumbs()`), report generation (`rl.*`), EDW queries (`edwLib.*`), and Google Maps helpers (`gm.geocode()`, `gm.search_places()`, `gm.streetview_*`, `gm.interpret_image()`, `gm.label_image()`, etc.) are accessed via `run_code` — one execution primitive plus a rich pre-loaded namespace beats a proliferation of narrow wrappers.
 
 For the complete tool reference, architecture details, and usage examples, see the **[MCP Server README](mcp/README.md)** and the [online MCP Server guide](https://geeviz.org/mcp.html).
+
+### Chat in the terminal
+
+`geeviz chat` is a terminal chat with a model of your choice that has geeViz's tools (Earth Engine, `run_code`, geeView maps) and georest's (data outside Earth Engine, FIA and LCMS). It is georest's chat (`georest chat`) with geeViz attached first, and needs Python 3.11 or newer.
+
+```sh
+pip install "geeViz[chat]"
+geeviz login             # a chat model: Gemini, Vertex AI, Anthropic, OpenAI, Ollama or any OpenAI-compatible server
+geeviz login google      # Earth Engine
+geeviz chat
+```
+
+`geeviz help chat` lists every flag; in the chat, `/help` lists its commands. `run_code` asks before each run (`y`, `n`, or `a` for always this session). `--no-geeviz` leaves Earth Engine out.
 
 ---
 
