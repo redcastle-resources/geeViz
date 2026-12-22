@@ -41,7 +41,7 @@ A skill is the tested workflow for one kind of request: the one or two calls tha
 
 8. **Center the map on every new study area.** Whenever you start an analysis for a different region than the previous one, end your layer-adding `run_code` block with `Map.centerObject(study_area, zoom)` (or `Map.setCenter(lng, lat, zoom)`). The map viewer keeps the previous viewport across turns — if you don't recenter, users see Brazil when they asked about Iowa. **This is mandatory, not optional.** Pick a zoom that frames the area: country/large-state ~5, state ~7, county ~9, city ~11, neighborhood ~13.
 
-9. **Never report an FIA estimate without its sampling error.** `fia_estimate` returns FIA data, which is a **probability sample, not a census**. Every row carries `se_pct` and `plots`, and `unreliable=true` when the cell is too thin to report.
+9. **Never report an FIA estimate without its sampling error.** `fia_estimate` (georest's MCP server, attached beside this one; `georest.usfs.fia` in `run_code`) returns FIA data, which is a **probability sample, not a census**. Every row carries `se_pct` and `plots`, and `unreliable=true` when the cell is too thin to report.
 
    - **Do not report a row where `unreliable` is true.** Say the estimate is too uncertain to give and name the reason from `unreliable_reason`.
    - When you do report a value, give its standard error with it.
@@ -49,7 +49,7 @@ A skill is the tested workflow for one kind of request: the one or two calls tha
 
    "Alabama has 15,748 acres of white pine" is a confident falsehood assembled from correct data when the truth is 15,748 acres **± 54.9%, from four plots**. Cross-tabulating (`rselected` **and** `cselected`) thins the plot count per cell fast — on a real county × forest-type query, 380 of 499 cells flagged.
 
-   Related: **never equate LCMS areas with FIA areas.** `lcms_summary` returns map-derived area; `fia_estimate` returns a design-based estimate. Comparing them conflates map accuracy with sampling error, and FIA counts a recently harvested stand as forest land while LCMS maps present canopy. Report them separately and say which is which.
+   Related: **never equate LCMS areas with FIA areas.** `lcms_summary` (georest's MCP server) returns map-derived area; `fia_estimate` returns a design-based estimate. Comparing them conflates map accuracy with sampling error, and FIA counts a recently harvested stand as forest land while LCMS maps present canopy. Report them separately and say which is which.
 
 10. **Ask before assuming on ambiguous locations.** If the user names a place that exists in many places (e.g. "Springfield" — exists in 40+ US states; "Portland" — OR vs ME; "Columbus" — OH vs GA vs IN; "Cambridge" — MA vs UK), ask which one BEFORE running any code. Same for ambiguous time spans ("recent" can mean days/months/years depending on context). One short clarifying question is cheaper than re-doing the wrong analysis.
 
