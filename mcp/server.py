@@ -7577,10 +7577,11 @@ def search_datasets(query: str, source: str = "all", max_results: int = 50) -> s
         source: Which catalog to search: "official", "community",
                 "bigquery", "georest" (data outside Earth Engine: STAC
                 catalogs, Source Cooperative, the Forest Service EDW, ArcGIS
-                Online, IIPP, ScienceBase), or "all" (default: every one;
-                georest's rows come back as ``georest_results``, each with
-                ``source: "georest:<kind>"``; pass a row as JSON to
-                inspect_asset or map_control(action="add")).
+                Online, IIPP, ScienceBase; each row has
+                ``source: "georest:<kind>"``: pass it as JSON to inspect_asset
+                or map_control(action="add")), or "all" (default: the Earth
+                Engine catalogs and BigQuery; search "georest" separately,
+                since it queries many services and takes longer).
         max_results: Maximum number of results to return (default 50).
 
     Returns:
@@ -7711,13 +7712,11 @@ def search_datasets(query: str, source: str = "all", max_results: int = 50) -> s
     }
     if errors:
         out["warnings"] = errors
-    if source == "all":
-        # outside Earth Engine: everything georest finds (STAC, Source
-        # Cooperative, EDW, ArcGIS Online, IIPP, ScienceBase, its directory)
-        rows, warn = _georest_search(query, max_results)
-        out["georest_results"] = rows
-        if warn:
-            out.setdefault("warnings", []).extend(warn)
+    if source == "all" and _gr_gate_ref is not None:
+        # georest queries many services (up to 30 s): asked for on its own
+        out["outside_earth_engine"] = (
+            "For data outside Earth Engine (STAC imagery, Source Cooperative, the Forest Service EDW, "
+            "ArcGIS Online, ScienceBase), call search_datasets(query, source='georest').")
 
     return json.dumps(out, default=str)
 

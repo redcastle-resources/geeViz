@@ -110,3 +110,18 @@ def test_sandboxed_map_control_add_keeps_earth_engine_ids(fake_session, monkeypa
     monkeypatch.setattr(srv, "_SANDBOX_ENABLED", True)
     srv.map_control(action="add", source="USGS/SRTMGL1_003", name="dem")
     assert fake_session.added[0][0] == "USGS/SRTMGL1_003"
+
+
+def test_search_datasets_all_stays_fast_and_points_to_georest(monkeypatch):
+    """Every hosted agent's first search uses source='all': it must not wait
+    on georest's cross-source search (review: Important 7)."""
+    monkeypatch.setattr(srv, "_georest_search", lambda *a, **k: pytest.fail("georest searched on 'all'"))
+    out = json.loads(srv.search_datasets("landsat", source="all", max_results=3))
+    assert "georest_results" not in out
+    assert "source='georest'" in out["outside_earth_engine"]
+
+
+def test_search_datasets_georest_searches_georest(monkeypatch):
+    monkeypatch.setattr(srv, "_georest_search", lambda q, n: ([{"title": "x", "source": "georest:stac"}], []))
+    out = json.loads(srv.search_datasets("lidar", source="georest"))
+    assert out["results"][0]["title"] == "x"
