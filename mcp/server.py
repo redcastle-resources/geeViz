@@ -5005,11 +5005,11 @@ def _inspect_cache_put(key, out):
 # Data outside Earth Engine: georest (the same agent loop as georest-mcp)
 # ---------------------------------------------------------------------------
 try:  # georest >= 0.8; an older georest leaves these tools Earth Engine only
-    from georest.agentkit.inspect import inspect_reference
+    from georest.agentkit.inspect import gate_ref as _gr_gate_ref, inspect_reference
     from georest.agentkit import credentials as _gr_credentials
     from georest.agentkit import outputs as _gr_outputs
 except Exception:  # noqa: BLE001
-    inspect_reference = None
+    inspect_reference = _gr_gate_ref = None
     _gr_credentials = _gr_outputs = None
 
 _GEOREST_EXTS = (".tif", ".tiff", ".zarr", ".nc", ".nc4", ".h5", ".parquet", ".geoparquet", ".geojson",
@@ -6285,14 +6285,22 @@ def _map_add(Map, sess, source, viz, name):
         return json.dumps({"error": "add needs a source: a variable in the session, an Earth Engine asset id, "
                                     "a URL, or a search result row"})
     obj = source
+    in_session = isinstance(source, str) and source.strip() in sess.namespace
+    if _SANDBOX_ENABLED and not in_session and _is_georest_ref(source):
+        # A hosted server reads public https only: never its own disk, GDAL
+        # /vsi paths, internal addresses or buckets with its own credentials.
+        if _gr_gate_ref is None:
+            return json.dumps({"error": "a sandboxed server maps data outside Earth Engine only with georest >= 0.8"})
+        try:
+            _gr_gate_ref(source, allow_local=False)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
     if isinstance(source, str):
         s = source.strip()
-        if s in sess.namespace:
+        if in_session:
             obj = sess.namespace[s]
         elif s.startswith("{"):
             obj = json.loads(s)
-        elif _SANDBOX_ENABLED and not ("://" in s) and (_os_path.exists(s) or _re_ref.match(r"^[A-Za-z]:[\\/]", s)):
-            return json.dumps({"error": "local paths are not read by a sandboxed server; use a URL"})
     label = name or (source if isinstance(source, str) and len(source) < 80 else "layer")
     try:
         Map.addLayer(obj, viz or {}, label)

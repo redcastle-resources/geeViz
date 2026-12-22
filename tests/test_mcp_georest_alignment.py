@@ -88,3 +88,25 @@ def test_map_control_add_url(fake_session):
 def test_map_control_unknown_action_suggests(fake_session):
     out = json.loads(srv.map_control(action="ad"))
     assert "add" in out["did_you_mean"]
+
+
+@pytest.mark.parametrize("source", [
+    json.dumps({"url": "C:/data/landcover.tif"}),
+    "/vsizip/C:/x.zip/a.tif",
+    "http://169.254.169.254/a.tif",
+    "gs://private-bucket/a.tif",
+    "C:/data/landcover.tif",
+])
+def test_sandboxed_map_control_add_reads_only_public_https(fake_session, monkeypatch, source):
+    """A hosted, sandboxed server must not reach its disk, internal addresses
+    or buckets through map_control add (review: Critical 1)."""
+    monkeypatch.setattr(srv, "_SANDBOX_ENABLED", True)
+    out = json.loads(srv.map_control(action="add", source=source, name="x"))
+    assert "error" in out
+    assert fake_session.added == []
+
+
+def test_sandboxed_map_control_add_keeps_earth_engine_ids(fake_session, monkeypatch):
+    monkeypatch.setattr(srv, "_SANDBOX_ENABLED", True)
+    srv.map_control(action="add", source="USGS/SRTMGL1_003", name="dem")
+    assert fake_session.added[0][0] == "USGS/SRTMGL1_003"
