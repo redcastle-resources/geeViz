@@ -684,7 +684,7 @@ Only call `view_output` or `map_control(action="preview")` when the user **expli
 
 Generating a thumbnail / chart / map does **not** require viewing it afterward. The user can see it themselves.
 
-**`view_output` only handles raster images** (PNG / GIF / JPEG / WebP) — it does NOT work on HTML files. For HTML maps use `map_control(action="preview")`. For HTML charts already in memory, describe from `result['df']` / `result['matrix']` rather than re-rendering as PNG.
+**`view_output`** shows images inline (PNG / GIF / JPEG / WebP), a table (CSV / TSV / Parquet) as every row, text as text, and an HTML file as its title and a screenshot. For a map's layers use `map_control(action="preview")`. For HTML charts already in memory, describe from `result['df']` / `result['matrix']` rather than re-rendering as PNG.
 
 ---
 

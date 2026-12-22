@@ -5001,6 +5001,60 @@ def _inspect_cache_put(key, out):
             _INSPECT_CACHE.popitem(last=False)
 
 
+# ---------------------------------------------------------------------------
+# Data outside Earth Engine: georest (the same agent loop as georest-mcp)
+# ---------------------------------------------------------------------------
+try:  # georest >= 0.8; an older georest leaves these tools Earth Engine only
+    from georest.agentkit.inspect import inspect_reference
+    from georest.agentkit import credentials as _gr_credentials
+    from georest.agentkit import outputs as _gr_outputs
+except Exception:  # noqa: BLE001
+    inspect_reference = None
+    _gr_credentials = _gr_outputs = None
+
+_GEOREST_EXTS = (".tif", ".tiff", ".zarr", ".nc", ".nc4", ".h5", ".parquet", ".geoparquet", ".geojson",
+                 ".fgb", ".gpkg", ".shp", ".pmtiles", ".mbtiles", ".laz", ".las", ".csv", ".kml")
+
+
+def _did_you_mean(name, choices, n=3):
+    """Close matches to ``name`` among ``choices`` (case-insensitive)."""
+    import difflib
+    choices = [str(c) for c in choices]
+    low = {c.lower(): c for c in choices}
+    return [low[m] for m in difflib.get_close_matches(str(name).lower(), list(low), n=n, cutoff=0.6)]
+
+
+def _georest_catalogs() -> set:
+    try:
+        from georest.agentkit.inspect import _catalog_names
+        return set(_catalog_names())
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _is_georest_ref(ref) -> bool:
+    """True for a reference georest reads rather than Earth Engine: a URL, a
+    search result row (JSON), a local path, a data file name, or
+    ``catalog/collection[/item]`` in a STAC catalog georest knows."""
+    if not isinstance(ref, str):
+        return True
+    s = ref.strip()
+    if s.startswith("{") or "://" in s:
+        return True
+    if _os_path.exists(s) or _re_ref.match(r"^[A-Za-z]:[\\/]", s) or s.startswith(("./", "../", "~")):
+        return True
+    if s.lower().endswith(_GEOREST_EXTS):
+        return True
+    head = s.split("/")[0]
+    if "/" not in s or head in ("projects", "users"):
+        return False
+    return head in _georest_catalogs()
+
+
+import os.path as _os_path  # noqa: E402
+import re as _re_ref  # noqa: E402
+
+
 @app.tool(annotations=_READ_ONLY_OPEN)
 def inspect_asset(
     asset_id: str,
@@ -5037,6 +5091,10 @@ def inspect_asset(
         is set so the caller knows to use ``ee.FeatureCollection.loadBigQueryTable``
         (not ``ee.FeatureCollection``) when constructing the FC.
     """
+    if inspect_reference is not None and _is_georest_ref(asset_id):
+        # outside Earth Engine: georest reads it (local paths only when
+        # this server is not sandboxed, that is, on the user's own machine)
+        return json.dumps(inspect_reference(asset_id, allow_local=not _SANDBOX_ENABLED), default=str)
     key = _inspect_cache_key(asset_id, start_date, end_date, region_var, session_id)
     hit = _inspect_cache_get(key)
     if hit is not None:
@@ -6105,7 +6163,8 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
 # ---------------------------------------------------------------------------
 
 @app.tool(annotations=_WRITE)
-def map_control(action: str = "view", open_browser: bool = True, filename: str = "map.html", session_id: str = None):
+def map_control(action: str = "view", open_browser: bool = True, filename: str = "map.html", session_id: str = None,
+                source: str = None, viz: dict = None, name: str = None):
     """Control the geeView interactive map.
 
     ``action="view"`` writes the per-session runGeeViz.js to disk and opens
@@ -6116,6 +6175,10 @@ def map_control(action: str = "view", open_browser: bool = True, filename: str =
 
     Supported ``action`` values:
 
+    - ``"add"`` — add a layer by reference, without run_code: ``source``
+      is a variable in the session (``"dem"``), an Earth Engine asset id,
+      a URL or search result row georest maps (a COG, Zarr, GeoParquet,
+      PMTiles, a STAC item, an ArcGIS service), with ``viz`` and ``name``.
     - ``"view"`` (default) — validates all layers first (runs
       ``test_layers`` internally). If any layer fails, returns the errors
       without opening the map. If all pass, opens the map and returns
@@ -6158,6 +6221,8 @@ def map_control(action: str = "view", open_browser: bool = True, filename: str =
         filename: For ``action="export"``, the output filename (saved
             under ``generated_outputs/``). Defaults to ``map.html``.
         session_id: Session identifier for namespace isolation.
+        source, viz, name: For ``action="add"``: the layer, its
+            visualization and its name.
 
     Returns:
         JSON with action-specific results.
@@ -6165,6 +6230,8 @@ def map_control(action: str = "view", open_browser: bool = True, filename: str =
     sess = _ensure_initialized(session_id)
     Map = sess.namespace["Map"]
     act = action.lower().strip()
+    if act == "add":
+        return _map_add(Map, sess, source, viz, name)
 
     # Use the same streaming stdout as run_code so the frontend polls it
     try:
@@ -6205,6 +6272,33 @@ def _passed_summary(passed, n_layers, then):
             f"Until you have checked those layers (map_control action='preview'), "
             f"do not describe them as showing anything, and tell the user about "
             f"the warning.")
+
+
+_MAP_ACTIONS = ("add", "view", "layers", "layer_names", "clear", "test_layers", "preview", "export",
+                "export_layers_json")
+
+
+def _map_add(Map, sess, source, viz, name):
+    """map_control(action="add"): a session variable, an Earth Engine id, or
+    anything georest maps, added with Map.addLayer."""
+    if source is None or (isinstance(source, str) and not source.strip()):
+        return json.dumps({"error": "add needs a source: a variable in the session, an Earth Engine asset id, "
+                                    "a URL, or a search result row"})
+    obj = source
+    if isinstance(source, str):
+        s = source.strip()
+        if s in sess.namespace:
+            obj = sess.namespace[s]
+        elif s.startswith("{"):
+            obj = json.loads(s)
+        elif _SANDBOX_ENABLED and not ("://" in s) and (_os_path.exists(s) or _re_ref.match(r"^[A-Za-z]:[\\/]", s)):
+            return json.dumps({"error": "local paths are not read by a sandboxed server; use a URL"})
+    label = name or (source if isinstance(source, str) and len(source) < 80 else "layer")
+    try:
+        Map.addLayer(obj, viz or {}, label)
+    except Exception as exc:  # noqa: BLE001 - the agent gets the reason
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
+    return json.dumps({"added": label, "next": "map_control(action='test_layers') checks it; 'preview' shows it"})
 
 
 def _map_control_inner(Map, act, sess, open_browser, filename, _mc_stdout):
@@ -6550,7 +6644,8 @@ def _map_control_inner(Map, act, sess, open_browser, filename, _mc_stdout):
         return json.dumps(result)
 
     else:
-        return json.dumps({"error": f"Unknown action: {action!r}. Use 'view', 'layers', 'layer_names', 'clear', 'test_layers', 'preview', 'export', or 'export_layers_json'."})
+        return json.dumps({"error": f"Unknown action: {act!r}. Use 'add', 'view', 'layers', 'layer_names', 'clear', 'test_layers', 'preview', 'export', or 'export_layers_json'.",
+                           "did_you_mean": _did_you_mean(act.split(",")[0], _MAP_ACTIONS)})
 
 
 # ---------------------------------------------------------------------------
@@ -6747,7 +6842,8 @@ def load_skill(name: str) -> str:
     try:
         return _skills.load_skill(name)
     except KeyError as e:
-        return json.dumps({"error": str(e).strip("'\"")})
+        return json.dumps({"error": str(e).strip("'\""),
+                           "did_you_mean": _did_you_mean(name, _skills.list_skills())})
 
 
 @app.tool(annotations=_READ_ONLY_OPEN)
@@ -6764,6 +6860,12 @@ def env_info(action: str = "version", session_id: str = None) -> str:
         JSON with action-specific results.
     """
     act = action.lower().strip()
+
+    if act == "credentials":
+        # which credentials are configured and from where; never their values
+        if _gr_credentials is None:
+            return json.dumps({"error": "needs georest >= 0.8 (pip install -U georest)"})
+        return json.dumps(_gr_credentials.credential_report())
 
     if act == "version":
         import geeViz
@@ -6851,7 +6953,8 @@ def env_info(action: str = "version", session_id: str = None) -> str:
         })
 
     else:
-        return json.dumps({"error": f"Unknown action: {action!r}. Use 'version', 'namespace', 'project', or 'reload'."})
+        return json.dumps({"error": f"Unknown action: {action!r}. Use 'version', 'namespace', 'project', 'reload' or 'credentials'.",
+                           "did_you_mean": _did_you_mean(act, ("version", "namespace", "project", "reload", "credentials"))})
 
 
 # ---------------------------------------------------------------------------
@@ -6878,7 +6981,10 @@ def view_output(filename: str, session_id: str = None):
         session_id: Session identifier for namespace isolation.
 
     Returns:
-        The image content (displayed inline by the MCP client), or an error string.
+        The image content (displayed inline by the MCP client); for a
+        table (csv, tsv, parquet) every row as JSON; for text the text;
+        for an HTML page its title and a screenshot. A missing file gets
+        close matches and the files there are.
     """
     import os as _os
     sess = _ensure_initialized(session_id)
@@ -6889,12 +6995,23 @@ def view_output(filename: str, session_id: str = None):
     if not _os.path.isfile(path):
         path = _os.path.join(_BASE_OUTPUT_DIR, safe)
     if not _os.path.isfile(path):
-        return f"File not found: {safe}"
+        files = sorted(f for f in _os.listdir(out_dir) if _os.path.isfile(_os.path.join(out_dir, f))) \
+            if _os.path.isdir(out_dir) else []
+        return json.dumps({"error": f"File not found: {safe}", "did_you_mean": _did_you_mean(safe, files),
+                           "files": files})
     ext = _os.path.splitext(safe)[1].lower()
     fmt_map = {".png": "png", ".gif": "gif", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
     fmt = fmt_map.get(ext)
     if not fmt:
-        return f"Unsupported image format: {ext}. Supported: {', '.join(fmt_map.keys())}"
+        # a table (every row), text, an HTML page (title and a screenshot)
+        if _gr_outputs is None:
+            return f"Unsupported image format: {ext}. Supported: {', '.join(fmt_map.keys())}"
+        out = _gr_outputs.read_output(safe, base=_os.path.dirname(path))
+        shot = out.pop("screenshot_b64", None) if isinstance(out, dict) else None
+        if shot and _MCPImage is not None:
+            import base64 as _b64v
+            return [json.dumps(out, default=str), _MCPImage(data=_b64v.b64decode(shot), format="png")]
+        return json.dumps(out, default=str)
     with open(path, "rb") as f:
         data = f.read()
 
@@ -7450,18 +7567,28 @@ def search_datasets(query: str, source: str = "all", max_results: int = 50) -> s
         query: Search terms (e.g. "landsat surface reflectance", "DEM",
                "sentinel fire", "overture places"). Case-insensitive.
         source: Which catalog to search: "official", "community",
-                "bigquery", or "all" (default — spans all three).
+                "bigquery", "georest" (data outside Earth Engine: STAC
+                catalogs, Source Cooperative, the Forest Service EDW, ArcGIS
+                Online, IIPP, ScienceBase), or "all" (default: every one;
+                georest's rows come back as ``georest_results``, each with
+                ``source: "georest:<kind>"``; pass a row as JSON to
+                inspect_asset or map_control(action="add")).
         max_results: Maximum number of results to return (default 50).
 
     Returns:
         JSON list of matching datasets with id, title, type, provider,
         tags, source, and additional metadata.
     """
-    if source not in ("official", "community", "bigquery", "all"):
+    if source not in ("official", "community", "bigquery", "georest", "all"):
         return json.dumps({
-            "error": (f"Invalid source: {source!r}. Must be 'official', "
-                      f"'community', 'bigquery', or 'all'."),
-        })
+            "error": f"Invalid source: {source!r}. Must be 'official', 'community', 'bigquery', 'georest' or 'all'.",
+            "did_you_mean": _did_you_mean(source, ("official", "community", "bigquery", "georest", "all"))})
+    if source == "georest":
+        rows, warn = _georest_search(query, max_results)
+        out = {"query": query, "source": source, "count": len(rows), "results": rows}
+        if warn:
+            out["warnings"] = warn
+        return json.dumps(out, default=str)
 
     sources_to_search = (
         ["official", "community", "bigquery"] if source == "all"
@@ -7576,8 +7703,34 @@ def search_datasets(query: str, source: str = "all", max_results: int = 50) -> s
     }
     if errors:
         out["warnings"] = errors
+    if source == "all":
+        # outside Earth Engine: everything georest finds (STAC, Source
+        # Cooperative, EDW, ArcGIS Online, IIPP, ScienceBase, its directory)
+        rows, warn = _georest_search(query, max_results)
+        out["georest_results"] = rows
+        if warn:
+            out.setdefault("warnings", []).extend(warn)
 
-    return json.dumps(out)
+    return json.dumps(out, default=str)
+
+
+def _georest_search(query, max_results):
+    """georest.discover.search rows, tagged ``source: "georest:<kind>"``
+    (the georest source it came from is kept as ``georest_source``)."""
+    try:
+        from georest import discover
+        df = discover.search(query, limit=int(max_results), timeout=30, verbose=False)
+    except Exception as exc:  # noqa: BLE001
+        return [], [f"georest search failed: {type(exc).__name__}: {exc}"]
+    rows = []
+    for rec in json.loads(df.to_json(orient="records", date_format="iso")):
+        rec = {k: v for k, v in rec.items() if v is not None}
+        rec["georest_source"] = rec.get("source", "")
+        rec["source"] = f"georest:{rec.get('kind', '')}"
+        rec["use_with"] = "inspect_asset(this row as JSON), then map_control(action='add', source=...)"
+        rows.append(rec)
+    warn = [f"georest {f.get('source')}: {f.get('error')}" for f in (df.attrs.get("failed") or [])]
+    return rows, warn
 
 
 import base64 as _base64
