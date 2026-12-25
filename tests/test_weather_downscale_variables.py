@@ -445,3 +445,28 @@ def test_the_ratio_clamp_is_reachable_and_symmetric():
     # engages is untested by a bound check.
     assert abs(tight - 1.5) < 0.01, tight
     assert abs(wide - 4.0) < 0.01, wide
+
+
+def test_an_unresampled_forecast_is_smoothed_not_printed_as_blocks():
+    """A forecast that arrives on its raw grid (getHRRR's uploaded COGs,
+    or getForecastData(resample=None)) is one value per cell. Adding a
+    smooth terrain correction to it left every cell a flat block with a
+    step at its edge: the lapse-rate map looked nearest-neighbor beside
+    georest's. Over flat terrain the output is the forecast alone, so it
+    must vary between adjacent 500 m pixels inside a cell, as a smoothly
+    interpolated field does, instead of holding still.
+    """
+    import ee
+    import geeViz.weather as wx
+    raw = ee.Image(wx.getForecastData(PAST_A, PAST_B, "gfs", variable="temperature_2m",
+                                      resample=None).first())
+    flat = (ee.Image.constant(1500).rename("elevation")
+              .setDefaultProjection("EPSG:4326", None, 500))
+    ds = wx.downscaleTemperature(raw, dem=flat, scale=500)
+    k = ee.Kernel.fixed(3, 1, [[-1, 0, 1]], 1, 0, False)
+    med = list(ds.convolve(k).abs().reduceRegion(
+        ee.Reducer.percentile([50]), ee.Geometry.Rectangle(ROCKIES), 500,
+        bestEffort=True, maxPixels=1e9).getInfo().values())[0]
+    assert med > 1e-3, (
+        f"adjacent 500 m pixels differ by a median {med:.5f} C: the forecast "
+        f"is still one flat value per cell, so the map shows its grid as blocks")

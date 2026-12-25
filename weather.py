@@ -1252,7 +1252,11 @@ def downscaleTemperature(image, dem=None, scale=500, band=None,
     band = band or img.bandNames().get(0)
     lapse = DEFAULT_LAPSE_RATE if lapse_rate is None else lapse_rate
     dz, dem = _elevation_delta(img, dem, scale, agg_scale)
-    out = img.select([band]).add(dz.multiply(lapse)).rename([band])
+    # Interpolated before the correction is added: a forecast on its raw
+    # grid (getHRRR's uploaded COGs, getForecastData(resample=None)) is one
+    # value per cell, and a smooth dz on top of it still shows every cell
+    # as a block. Resampling again is harmless when it already was.
+    out = img.select([band]).resample("bicubic").add(dz.multiply(lapse)).rename([band])
     return _finish(out, img, dem, scale)
 
 
@@ -1341,7 +1345,9 @@ def downscalePrecipitation(image, dem=None, scale=500, band=None,
     x = dz.multiply(k).clamp(-0.9, 0.9)
     ratio = x.add(1).divide(ee.Image(1).subtract(x)) \
              .clamp(1.0 / max_ratio, max_ratio)
-    out = img.select([band]).multiply(ratio).max(0).rename([band])
+    # Bilinear, not bicubic: bicubic overshoots below zero beside a dry
+    # cell, and that rain-free edge would then be clipped flat at 0.
+    out = img.select([band]).resample("bilinear").multiply(ratio).max(0).rename([band])
     return _finish(out, img, dem, scale)
 
 
