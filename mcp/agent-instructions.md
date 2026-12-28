@@ -454,7 +454,7 @@ When the user mentions a county, state, forest, city, protected area, or any adm
 The `area` parameter on all `sal` functions is **optional** — you can filter by name/abbreviation/region without a geometry.
 
 Examples:
-- `sal.simple_buffer(ee.Geometry.Point([lon, lat]), size=15000)` — buffer a point
+- `sal.simple_buffer(ee.Geometry.Point([lon, lat]), size=15000)` — a SQUARE study area around a point (30 km across); for a radius, use `point.buffer(meters)`
 - `sal.getUSCounties(state_abbr='MT')` — all Montana counties
 - `sal.getUSCounties(state_abbr='UT', county_names='Salt Lake')` — specific county by name
 - `sal.getUSStates(state_abbr='MT,ID,WY')` — multiple states
@@ -810,7 +810,7 @@ EE has logical operators that clash with Python keywords. The method name is **c
 - **`ee.ImageCollection('LANDSAT/...')` directly** — wrong. Use `gil.getProcessedLandsatScenes(area, startYear, endYear, startJulian, endJulian)` (cloud masking, renaming, sensor harmonization).
 - **Mixing S2 and Landsat viz params** — `vizParamsFalse10k`/`vizParamsTrue10k` are for S2 (0–10000). `vizParamsFalse`/`vizParamsTrue` (no `10k`) are for Landsat (0–1). Using `10k` on Landsat produces a black image.
 - **Guessing band names** — always `inspect_asset` first. Names vary across datasets/versions (e.g. MapBiomas uses `classification_2000`, MODIS uses `LST_Day_1km`).
-- **`.buffer(5000)`** — use `sal.simple_buffer(point, size=5000)` instead.
+- **`.buffer(5000)` for a study area** — use `sal.simple_buffer(point, size=5000)` instead: it is faster, and makes a SQUARE `2 × size` across. For a radius ("within 200 km", a circle on the map) use `point.buffer(meters)`, and never call `simple_buffer`'s square a radius or a circle.
 
 ### Calling tools
 - **Calling MCP tools inside `run_code`** — wrong. `search_datasets`, `search_codebase`, `inspect_asset`, `map_control`, `export_image`, `view_output`, `env_info`, `save_session`, `manage_asset` are MCP tools — call them as separate tool calls. `search_datasets('LCMS')` inside `run_code` fails with `NameError` (the REPL has clear-error stubs to help you notice).

@@ -1908,6 +1908,14 @@ class mapper:
             viz.setdefault("windTileMin", WIND_TILE_MIN_MS)
             viz.setdefault("windTileMax", WIND_TILE_MAX_MS)
 
+        # A vector the browser draws itself (geeVector) reaches it as raw
+        # coordinates, which the map reads as longitude and latitude. One in
+        # another projection, such as sal.simple_buffer's square (EPSG:3857,
+        # in metres), was drawn nowhere and said nothing; its legend entry
+        # stayed. So it is sent in degrees, whatever its projection.
+        if viz.get("layerType") == "geeVector" and imageType == "FeatureCollection":
+            image = image.map(lambda f: ee.Feature(f).transform("EPSG:4326", 1))
+
         if not isinstance(image, dict):
             idDict["_ee_obj"] = image  # keep original for testLayers()
             idDict["_viz"] = dict(viz)  # keep original viz for testLayers()
