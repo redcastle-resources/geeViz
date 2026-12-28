@@ -67,8 +67,12 @@ def test_crlf_files_parse(tmp_path, monkeypatch):
 
 def test_the_index_is_one_line_per_skill():
     idx = skills.index_markdown()
-    assert idx.splitlines()[0].startswith("- `fire`: ")
-    assert len(idx.splitlines()) == len(skills.list_skills())
+    lines = idx.splitlines()
+    # Any skill may sort first (georest's `fia` now does); every line is one
+    # skill's bullet, and fire's is among them.
+    assert all(line.startswith("- `") and "`: " in line for line in lines)
+    assert any(line.startswith("- `fire`: ") for line in lines)
+    assert len(lines) == len(skills.list_skills())
 
 
 def test_the_instructions_carry_the_placeholder_and_both_readers_fill_it():
