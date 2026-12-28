@@ -168,8 +168,10 @@ entirely plausible cold bias.
 
 Temperature and dewpoint have different lapse rates on purpose:
 dewpoint falls more slowly with height, so relative humidity rises going
-up. Downscaling temperature while leaving dewpoint alone manufactures a
-mountain drier than the forecast ever said.
+up. When humidity matters, downscale both. Leaving dewpoint at its
+coarse value exaggerates that rise, so high ground comes out too humid
+and valleys too dry; holding relative humidity at its coarse value
+removes it, so high ground comes out too dry and valleys too humid.
 
 The precipitation form has a **pole**: its multiplier changes sign once
 ``chi * dz`` passes 1, around 3300 m of relief at the default. Real
@@ -1123,8 +1125,8 @@ DEFAULT_LAPSE_RATE = -0.0065
 #:
 #: Shallower than the temperature lapse rate, so relative humidity
 #: generally RISES with elevation -- which is why downscaling
-#: temperature alone and keeping humidity fixed produces a drier
-#: mountain than the forecast implies.
+#: temperature alone and keeping relative humidity fixed produces a
+#: drier mountain than the forecast implies.
 DEFAULT_DEWPOINT_LAPSE_RATE = -0.0020
 
 #: Orographic precipitation adjustment factor, per metre.
@@ -1267,8 +1269,8 @@ def downscaleDewpoint(image, dem=None, scale=500, band=None,
     Separate because the rate is different, and the difference is the
     point: dewpoint falls more slowly with height than temperature
     does, so the two converge going up and relative humidity rises.
-    Downscaling temperature while leaving dewpoint alone manufactures a
-    mountain drier than the forecast ever said.
+    Downscaling temperature while leaving dewpoint alone overstates
+    that rise: high ground comes out too humid and valleys too dry.
 
     Args:
         image: ``ee.Image`` carrying a dewpoint band, as
