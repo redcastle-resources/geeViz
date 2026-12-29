@@ -3392,7 +3392,11 @@ def _safe_write_file(filename: str, content: str, mode: str = "w",
         mode = "wb"
     elif isinstance(content, str):
         mode = "w"
-    kwargs = {"encoding": "utf-8"} if "b" not in mode else {}
+    # newline="": write the text exactly as given. pandas ends CSV lines
+    # with os.linesep, so on Windows to_csv() already holds "\r\n", and a
+    # text-mode file turned each "\n" into "\r\n" again: "\r\r\n", a blank
+    # row in Excel after every record.
+    kwargs = {"encoding": "utf-8", "newline": ""} if "b" not in mode else {}
     with open(full_path, mode, **kwargs) as f:
         f.write(content)
     return full_path
