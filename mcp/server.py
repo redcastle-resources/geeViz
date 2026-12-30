@@ -4842,6 +4842,10 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
         _ns["np"].set_printoptions(threshold=sys.maxsize)
         own_codes = set()
         if _SANDBOX_ENABLED:
+            # Imported here, not only by the module-level sandbox setup: the
+            # web server imports this module without --sandbox and turns the
+            # sandbox on afterwards, for saved scripts.
+            from geeViz.mcp import _read_guard
             _read_guard.install(_BASE_OUTPUT_DIR)
         _audit_block(+1)
         try:
@@ -4884,6 +4888,12 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
         # call waiting out the whole idle timeout.
         try:
             _exec()
+        except BaseException:
+            # Written before the signal, whole: left to the thread's own
+            # excepthook it was printed after the result was read, and the
+            # user got its first three lines (Ask FIA, 2026-12-29).
+            import traceback as _tb
+            stderr_buf.write(_tb.format_exc())
         finally:
             _signal_done()
 
