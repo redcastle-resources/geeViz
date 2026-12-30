@@ -1293,9 +1293,11 @@ inversion, and the precipitation term has no wind direction in it, so it
 enhances windward and lee slopes equally — rain shadow is the largest
 orographic effect there is and this does not model it.
 
-Downscale temperature and dewpoint **together** or neither: they use
-different rates, and doing only temperature makes the mountain drier
-than the forecast said.
+When relative humidity matters, downscale temperature and dewpoint
+**together** or neither: they use different rates. Downscaled
+temperature with the coarse dewpoint makes high ground too humid and
+valleys too dry; with the coarse relative humidity it makes high ground
+too dry and valleys too humid.
 
 **Knots for anything aviation or marine.** `kt` is what METAR, TAF, NWS
 marine forecasts and windy.com all report wind in — reach for it when the
