@@ -2590,7 +2590,10 @@ def _ensure_initialized_locked(session_id: str | None = None):
 
         Vector uploads are stored as GeoJSON and come back as a dict, ready
         for ``ee.FeatureCollection(load_upload("name"))`` with every vertex
-        and attribute intact. ``name`` may be the stored name or the name
+        and attribute intact. A GeoTIFF opens as a georest raster source:
+        ``.describe()``, ``.reduce(area, "mean")``, ``.read(area).data``,
+        ``.sample_points(lon, lat)``, and ``Map.addLayer(source, viz, name)``.
+        ``name`` may be the stored name or the name
         the user uploaded ("tracts.zip" finds "tracts.geojson"); with one
         upload it may be omitted.
         """
@@ -2611,11 +2614,16 @@ def _ensure_initialized_locked(session_id: str | None = None):
         else:
             want = os.path.basename(str(name)).lower()
             stem = want.rsplit(".", 1)[0] if "." in want else want
+            if want.endswith(".tiff"):
+                want = want[:-1]
             pick = (next((n for n in names if n.lower() == want), None)
                     or next((n for n in names if n.lower().rsplit(".", 1)[0] == stem), None))
             if pick is None:
                 raise FileNotFoundError(f"No upload named {name!r}; uploads: {names}")
         path = os.path.join(_uploads_dir, pick)
+        if pick.lower().endswith(".tif"):
+            from georest.cog import open_cog
+            return open_cog(path)
         with open(path, encoding="utf-8") as fh:
             if pick.lower().endswith((".geojson", ".json")):
                 return json.load(fh)
