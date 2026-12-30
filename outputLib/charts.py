@@ -145,7 +145,9 @@ def _normalize_class_prop(value, as_int=False):
     if value is None or value == "":
         return []
     if isinstance(value, str):
-        parts = [p.strip() for p in value.split(",") if p.strip()]
+        # The separator is a bare comma; a comma inside a name is followed by
+        # a space (LCMS: "Insect, Disease, or Drought Stress" is one name).
+        parts = [p.strip() for p in re.split(r",(?! )", value) if p.strip()]
     elif isinstance(value, (list, tuple)):
         parts = list(value)
     else:

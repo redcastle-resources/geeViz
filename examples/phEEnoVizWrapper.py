@@ -204,7 +204,7 @@ studyArea = hi_big_island_lava  # water_mask.clip(clean_or_combo).reduceToVector
 
 
 # #You can also just pass a feature collection (keeping the area relatively small helps ensure it will run)
-# states = ee.FeatureCollection("TIGER/2018/States")
+# states = ee.FeatureCollection("TIGER/2026/States")
 # studyArea = states.filter(ee.Filter.eq('STUSPS','VI'))
 # Or also apply a mask to it as well
 # studyArea = tccTreeMask.clip(states.filter(ee.Filter.inList('STUSPS',['PR','VI'])).geometry()).reduceToVectors(scale = 300)

@@ -87,7 +87,7 @@ print('Bands:', burn_2020.bandNames().getInfo())
     await run_test(3, "Land use transition Sankey - Salt Lake County", [
         ("run_code", run_code, {"code": """
 from geeViz.outputLib import charts as cl
-counties = ee.FeatureCollection('TIGER/2018/Counties')
+counties = ee.FeatureCollection('TIGER/2026/Counties')
 slc = counties.filter(ee.Filter.And(ee.Filter.eq('NAME','Salt Lake'), ee.Filter.eq('STATEFP','49')))
 study_area = slc.geometry()
 lcms = ee.ImageCollection('projects/gtac-data-publish/assets/LCMS/Product_Version/2025-11')
@@ -138,7 +138,7 @@ print(df.head(3).to_markdown())
     await run_test(6, "Land cover breakdown King County WA (single Image)", [
         ("run_code", run_code, {"code": """
 from geeViz.outputLib import charts as cl
-counties = ee.FeatureCollection('TIGER/2018/Counties')
+counties = ee.FeatureCollection('TIGER/2026/Counties')
 king = counties.filter(ee.Filter.And(ee.Filter.eq('NAME','King'), ee.Filter.eq('STATEFP','53')))
 nlcd = ee.Image('USGS/NLCD_RELEASES/2021_REL/NLCD/2021').select(['landcover'])
 df, fig = cl.summarize_and_chart(nlcd, king.geometry(), scale=30, title='NLCD 2021 - King County, WA')

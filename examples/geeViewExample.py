@@ -37,7 +37,7 @@ Map.port = 1111
 Map.clearMap()
 ####################################################################################################
 # Bring in NLCD 2011
-nlcd = ee.Image("USGS/NLCD_RELEASES/2016_REL/2011")
+nlcd = ee.Image("USGS/NLCD_RELEASES/2019_REL/NLCD/2011")
 
 # Add the layers to the map
 # If an image has class values, names, and a palette property available, use 'autoViz':True to pull those properties for first band of the image provided
@@ -47,15 +47,13 @@ nlcd = ee.Image("USGS/NLCD_RELEASES/2016_REL/2011")
 Map.addLayer(nlcd.select(["landcover"]), {"autoViz": True}, "NLCD 2011 Landcover/Landuse", False)
 
 # Images or image collections can be added.  If an image collection is added, the first non null value is displayed on the map. A time series will be displayed when the layer is queried
-nlcd = ee.ImageCollection("USGS/NLCD_RELEASES/2016_REL")
-nlcd = nlcd.filter(ee.Filter.calendarRange(2000, 2020, "year"))
-nlcd = nlcd.map(lambda img: img.set("bns", img.bandNames()))
-nlcd = nlcd.filter(ee.Filter.listContains("bns", "landcover")).select(["landcover"])
+nlcd = ee.ImageCollection("USGS/NLCD_RELEASES/2019_REL/NLCD").select(["landcover"])
 Map.addLayer(nlcd.sort("system:time_start"), {"autoViz": True}, "NLCD Landcover/Landuse Time Series", False)
 
 # Continuous data automatically have a legend added
-nlcd = ee.Image("USGS/NLCD_RELEASES/2016_REL/2016")
-Map.addLayer(nlcd.select(["percent_tree_cover"]), {"min": 20, "max": 80, "palette": "555,0A0"}, "NLCD 2016 TCC", False)
+tcc = ee.ImageCollection("projects/gtac-data-publish/assets/TCC/Product_Version/2025-6").filter(ee.Filter.eq("study_area", "CONUS"))
+tcc = tcc.filter(ee.Filter.calendarRange(2016, 2016, "year")).first()
+Map.addLayer(tcc.select(["NLCD_Percent_Tree_Canopy_Cover"]), {"min": 20, "max": 80, "palette": "555,0A0"}, "TCC 2016", False)
 
 # Another example
 mtbs = ee.ImageCollection("projects/gtac-mtbs/assets/burn_severity_mosaics/MTBS")

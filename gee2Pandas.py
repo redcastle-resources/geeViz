@@ -50,7 +50,7 @@ def featureCollection_to_json(featureCollection, output_json_name, overwrite=Fal
 
     Example:
         >>> from geeViz.gee2Pandas import featureCollection_to_json
-        >>> fc = ee.FeatureCollection("TIGER/2018/States").limit(10)
+        >>> fc = ee.FeatureCollection("TIGER/2026/States").limit(10)
         >>> output_json = "states.json"
         >>> json_data = featureCollection_to_json(fc, output_json, overwrite=True)
         >>> print(json_data)
@@ -87,7 +87,7 @@ def featureCollection_to_csv(featureCollection, output_csv_name, overwrite=False
 
     Example:
         >>> from geeViz.gee2Pandas import featureCollection_to_csv
-        >>> fc = ee.FeatureCollection("TIGER/2018/States").limit(10)
+        >>> fc = ee.FeatureCollection("TIGER/2026/States").limit(10)
         >>> output_csv = "states.csv"
         >>> featureCollection_to_csv(fc, output_csv, overwrite=True)
     """
@@ -116,7 +116,7 @@ def robust_featureCollection_to_df(featureCollection, sep="___"):
 
     Example:
         >>> from geeViz.gee2Pandas import robust_featureCollection_to_df
-        >>> fc = ee.FeatureCollection("TIGER/2018/States").limit(10)
+        >>> fc = ee.FeatureCollection("TIGER/2026/States").limit(10)
         >>> df = robust_featureCollection_to_df(fc)
         >>> print(df.head())
     """
@@ -175,7 +175,7 @@ def geeToLocalZonalStats(
 
     Example:
         >>> from geeViz.gee2Pandas import geeToLocalZonalStats
-        >>> zones = ee.FeatureCollection("TIGER/2018/States").limit(5)
+        >>> zones = ee.FeatureCollection("TIGER/2026/States").limit(5)
         >>> raster = ee.Image("USGS/NLCD/NLCD2016").select("landcover")
         >>> output_csv = "zonal_stats.csv"
         >>> geeToLocalZonalStats(zones, raster, output_csv, scale=30, overwrite=True)

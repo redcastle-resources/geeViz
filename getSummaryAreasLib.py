@@ -38,7 +38,7 @@ _TIGER_URBAN_AREAS = "projects/rcr-geeviz/assets/public/summaryAreas/TIGER_Urban
 _TIGER_COUNTIES = "projects/rcr-geeviz/assets/public/summaryAreas/tl_2024_us_county_wNames"
 
 # Official GEE datasets
-_TIGER_STATES = "TIGER/2018/States"
+_TIGER_STATES = "TIGER/2026/States"
 _TIGER_ROADS = "TIGER/2016/Roads"
 _TIGER_BLOCKS_2020 = "TIGER/2020/TABBLOCK20"
 

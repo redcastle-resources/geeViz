@@ -132,7 +132,7 @@ def mount_geeview(app):
 
     pkg_dir = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
     geeview_dir = _os.path.join(pkg_dir, "geeView")
-    # the Delta skin's viewer is geoView, from the installed georest
+    # the geoView skin's viewer, from the installed georest
     try:
         from georest.view import STATIC_DIR as _geoview_dir
         app.mount("/geoview", no_store_static_files_class()(directory=_geoview_dir, html=True), name="geoview-static")

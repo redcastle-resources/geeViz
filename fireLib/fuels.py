@@ -74,8 +74,12 @@ def _ic_mosaic(asset_id: str, band_name: Optional[str] = None):
 
     info = ee.data.getInfo(asset_id) or {}
     kind = str(info.get("type", "")).upper()
-    img = (ee.ImageCollection(asset_id).mosaic()
-           if "COLLECTION" in kind else ee.Image(asset_id))
+    if "COLLECTION" in kind:
+        # a mosaic's default projection is 1 degree; keep the tiles' own grid
+        ic = ee.ImageCollection(asset_id)
+        img = ic.mosaic().setDefaultProjection(ic.first().projection())
+    else:
+        img = ee.Image(asset_id)
     if band_name:
         img = img.rename(band_name)
     return img
@@ -126,7 +130,7 @@ def landfire_fuels(bands=("FBFM40", "CBH", "CBD", "CC", "CH"),
     return ee.Image(out)
 
 
-def terrain_layers(dem_asset: str = "USGS/3DEP/10m", *, region: Any = None):
+def terrain_layers(dem_asset: str = "USGS/3DEP/10m_collection", *, region: Any = None):
     """Slope, aspect and terrain derivatives for fire behavior.
 
     Args:

@@ -73,7 +73,7 @@ landcover = ee.Image("ESA/GLOBCOVER_L4_200901_200912_V2_3").select("landcover")
 landsat7 = ee.Image("LANDSAT/LE7_TOA_5YEAR/1999_2003").select(
     ["B1", "B2", "B3", "B4", "B5", "B7"]
 )
-states = ee.FeatureCollection("TIGER/2018/States")
+states = ee.FeatureCollection("TIGER/2026/States")
 
 # Set visualization parameters.
 vis_params = {

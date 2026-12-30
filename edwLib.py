@@ -24,7 +24,7 @@ Quick start::
         out_fields="FIRE_NAME,ACRES,YEAR")
 
     # Features intersecting an Earth Engine geometry
-    utah = ee.FeatureCollection("TIGER/2018/States").filter(ee.Filter.eq("NAME", "Utah"))
+    utah = ee.FeatureCollection("TIGER/2026/States").filter(ee.Filter.eq("NAME", "Utah"))
     forests = edw.query_features("EDW_ForestSystemBoundaries_01", 1, geometry=utah)
 
     # NOTE: ``where`` and ``out_fields`` are case-insensitive SQL, but the

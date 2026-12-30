@@ -4274,7 +4274,7 @@ def get_thumb_urls_by_feature_parallel(ee_obj, features, viz_params=None,
         - ``"url"`` (str): PNG thumbnail URL.
 
     Example:
-        >>> counties = ee.FeatureCollection("TIGER/2018/Counties")
+        >>> counties = ee.FeatureCollection("TIGER/2026/Counties")
         >>> results = get_thumb_urls_by_feature_parallel(
         ...     image, counties.limit(5),
         ...     feature_label="NAME",

@@ -16,9 +16,17 @@ limitations under the License.
 
 # Module to help with LCMS levels remap crosswalk
 # Also assists with collapsing levels
+#
+# all_lookup is LCMS v2025-11 (projects/gtac-data-publish/assets/LCMS/Product_Version/2025-11):
+# every level of each product, keyed by its place in the hierarchy ("1-2-1"), as
+# [class value, color, name]. Its finest level matches the asset's own
+# <band>_class_values, _class_palette and _class_names. v2024-10 has the same classes.
+# all_lookup_pre_2024 is the older layout (Change as Stable/Slow Loss/Fast Loss/Gain,
+# Land Use with Non-Forest Wetland), for LCMS releases before v2024-10.
+import re
 
-# Object with all levels, class number, color, and name
-all_lookup = {
+# Object with all levels, class number, color, and name (releases before v2024-10)
+all_lookup_pre_2024 = {
     "Land_Cover": {
         "1": [1, "61BB46", "Vegetated"],
         "2": [2, "58646E", "Non-Vegetated"],
@@ -84,7 +92,8 @@ all_lookup = {
     },
 }
 
-all_lookup_2024_10 = {"Land_Cover": {
+# LCMS v2025-11 (the same classes as v2024-10)
+all_lookup = {"Land_Cover": {
       "1": [1, "61BB46", "Vegetated"],
       "2": [2, "58646E", "Non-Vegetated"],
       "3": [3, "1B1716", "Non-Processing Area Mask"],
@@ -99,15 +108,15 @@ all_lookup_2024_10 = {"Land_Cover": {
       "2-1-2": [5, "E4F5FD", "Snow or Ice"],
       "2-1-3": [6, "00B6F0", "Water"],
       "3-1-1": [7, "1B1716", "Non-Processing Area Mask"],
-      "1-1-1-1": [1, "004E2B", "Tree"],
-      "1-1-1-2": [2, "009344", "Tall Shrub & Tree Mix (AK Only)"],
-      "1-1-1-3": [3, "61BB46", "Shrub & Tree Mix"],
-      "1-1-1-4": [4, "ACBB67", "Grass/Forb/Herb & Tree Mix"],
-      "1-1-1-5": [5, "8B8560", "Barren & Tree Mix"],
-      "1-2-1-1": [6, "CAFD4B", "Tall Shrub (AK Only)"],
-      "1-2-1-2": [7, "F89A1C", "Shrub"],
-      "1-2-1-3": [8, "8FA55F", "Grass/Forb/Herb & Shrub Mix"],
-      "1-2-1-4": [9, "BEBB8E", "Barren & Shrub Mix"],
+      "1-1-1-1": [1, "004E2B", "Trees"],
+      "1-1-1-2": [2, "009344", "Tall Shrubs & Trees Mix (AK Only)"],
+      "1-1-1-3": [3, "61BB46", "Shrubs & Trees Mix"],
+      "1-1-1-4": [4, "ACBB67", "Grass/Forb/Herb & Trees Mix"],
+      "1-1-1-5": [5, "8B8560", "Barren & Trees Mix"],
+      "1-2-1-1": [6, "CAFD4B", "Tall Shrubs (AK Only)"],
+      "1-2-1-2": [7, "F89A1C", "Shrubs"],
+      "1-2-1-3": [8, "8FA55F", "Grass/Forb/Herb & Shrubs Mix"],
+      "1-2-1-4": [9, "BEBB8E", "Barren & Shrubs Mix"],
       "1-2-2-1": [10, "E5E98A", "Grass/Forb/Herb"],
       "1-2-2-2": [11, "DDB925", "Barren & Grass/Forb/Herb Mix"],
       "2-1-1-1": [12, "893F54", "Barren or Impervious"],
@@ -164,7 +173,35 @@ all_lookup_2024_10 = {"Land_Cover": {
     }
 }
 
-# Get a lookup of MapBiomas names, values, and palette to set as properties for a given band
+# v2024-10 has the classes v2025-11 has
+all_lookup_2024_10 = all_lookup
+
+
+def classLists(props, bandName):
+    """The class values, names and palette of one band, from an image's properties.
+
+    LCMS v2025-11 stores each as one comma-joined string. The separator is a
+    bare comma; a comma inside a name is followed by a space ("Insect,
+    Disease, or Drought Stress" is one class), so split only on a comma that
+    no space follows. Lists are returned as they are.
+
+    >>> props = lcms.first().toDictionary().getInfo()
+    >>> values, names, palette = classLists(props, "Change")
+    """
+    def split(v):
+        if isinstance(v, str):
+            return [p.strip() for p in re.split(r",(?! )", v) if p.strip()]
+        return list(v)
+
+    values = [int(v) for v in split(props[f"{bandName}_class_values"])]
+    names = split(props[f"{bandName}_class_names"])
+    palette = split(props[f"{bandName}_class_palette"])
+    if not len(values) == len(names) == len(palette):
+        raise ValueError(f"{bandName}: {len(values)} values, {len(names)} names, {len(palette)} colors")
+    return values, names, palette
+
+
+# Get a lookup of LCMS names, values, and palette to set as properties for a given band
 def getLookup(bandName, codes=all_lookup.keys(), lookup=all_lookup):
     return {
         f"{bandName}_class_names": [f"{lookup[bandName][c][2]}" for c in codes],
@@ -190,9 +227,10 @@ def getLevelNRemap(level, bandName="Land_Cover",lookup=all_lookup):
 
 
 # Specify levels to show
-product_levels = {"Change": [3, 2, 1], "Land_Cover": [4, 3, 2, 1], "Land_Use": [3, 2, 1]}
-product_levels_2024_10 = {"Change": [3, 2, 1], "Land_Cover": [4, 3, 2, 1], "Land_Use": [ 2, 1]}
+product_levels = {"Change": [3, 2, 1], "Land_Cover": [4, 3, 2, 1], "Land_Use": [2, 1]}
+product_levels_2024_10 = product_levels
+product_levels_pre_2024 = {"Change": [3, 2, 1], "Land_Cover": [4, 3, 2, 1], "Land_Use": [3, 2, 1]}
 
 if __name__ == "__main__":
-    print(getLevelNRemap(2, "Change",all_lookup_2024_10))
-    print(getLevelNRemap(1, "Change",all_lookup_2024_10))
+    print(getLevelNRemap(2, "Change"))
+    print(getLevelNRemap(1, "Change"))

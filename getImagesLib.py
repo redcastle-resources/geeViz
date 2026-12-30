@@ -5958,7 +5958,7 @@ def joinFeatureCollections(primary, secondary, fieldName, fieldNameSecondary=Non
     Examples:
         >>> import geeViz.getImagesLib as gil
         >>> ee = gil.ee
-        >>> states = ee.FeatureCollection("TIGER/2018/States")
+        >>> states = ee.FeatureCollection("TIGER/2026/States")
         >>> lookup = ee.FeatureCollection([ee.Feature(None, {"STATEFP": "08", "region": "Mountain"})])
         >>> joined = gil.joinFeatureCollections(states, lookup, "STATEFP")
     """
@@ -11002,11 +11002,41 @@ def customQualityMosaic(inCollection, qualityBand, percentile):
 
 
 #####################################################################
+def elevationImage(source: str | ee.Image | ee.ImageCollection = "USGS/3DEP/10m_collection") -> ee.Image:
+    """One elevation image from an image, a collection, or either one's asset id.
+
+    A collection (such as the 3DEP 10 m tiles) is mosaicked and given its
+    first image's projection: a plain mosaic has a 1 degree default
+    projection, so slope or a focal mean computed from it would come out at
+    about 111 km.
+
+    Args:
+        source (str or ee.Image or ee.ImageCollection, optional): The DEM.
+            Defaults to "USGS/3DEP/10m_collection" (USGS 3D Elevation
+            Program, 10 m, CONUS). A string is looked up to see whether it
+            names an image or a collection.
+
+    Returns:
+        ee.Image: The elevation image.
+
+    >>> import geeViz.getImagesLib as gil
+    >>> dem = gil.elevationImage()
+    >>> slope = ee.Terrain.slope(dem)
+    """
+    if isinstance(source, str):
+        kind = str((ee.data.getInfo(source) or {}).get("type", "")).upper()
+        source = ee.ImageCollection(source) if "COLLECTION" in kind else ee.Image(source)
+    if isinstance(source, ee.ImageCollection):
+        return source.mosaic().setDefaultProjection(source.first().projection())
+    return ee.Image(source)
+
+
+#####################################################################
 def simpleWaterMask(
     img: ee.Image,
     contractPixels: int = 0,
     slope_thresh: float = 10,
-    elevationImagePath: str | ee.Image | ee.ImageCollection = "USGS/3DEP/10m",
+    elevationImagePath: str | ee.Image | ee.ImageCollection = "USGS/3DEP/10m_collection",
     elevationFocalMeanRadius: float = 5.5,
 ) -> ee.Image:
     """
@@ -11020,7 +11050,7 @@ def simpleWaterMask(
         img (ee.Image): The input Earth Engine image (TOA reflectance data recommended) with Tasseled Cap transformation bands added. You may need to run `getTasseledCap` to add these bands.
         contractPixels (int, optional): Number of pixels to contract the water mask by for morphological closing. Defaults to 0 (no contraction).
         slope_thresh (float, optional): Threshold for slope (degrees) to identify flat areas suitable for water masking. Defaults to 10.
-        elevationImagePath (str or ee.Image or ee.ImageCollection, optional): Path to the Earth Engine image or Earth Engine image or imageCollection object containing elevation data. Defaults to "USGS/3DEP/10m" (10m DEM from USGS 3D Elevation Program).
+        elevationImagePath (str or ee.Image or ee.ImageCollection, optional): Path to the Earth Engine image or Earth Engine image or imageCollection object containing elevation data. Defaults to "USGS/3DEP/10m_collection" (10m DEM from USGS 3D Elevation Program).
         elevationFocalMeanRadius (float, optional): Radius (in pixels) for the focal mean filter applied to the elevation data before calculating slope. Defaults to 5.5.
 
     Returns:
@@ -11047,8 +11077,7 @@ def simpleWaterMask(
 
     # Load and resample elevation data
     # Handle different data types
-    edType = type(elevationImagePath).__name__
-    ed = ee.Image(elevationImagePath) if edType == "str" else (ee.ImageCollection(elevationImagePath).mosaic() if edType == "ImageCollection" else elevationImagePath)
+    ed = elevationImage(elevationImagePath)
 
     ed = ee.Image(ed).resample("bicubic")
 
@@ -11162,7 +11191,7 @@ def simpleMask(
             - ``contractPixels`` (int): Morphological closing pixels
               (default 0). Only for ``method="tc"``.
             - ``elevationImagePath``: DEM source (default
-              ``"USGS/3DEP/10m"``). Only for ``method="tc"``.
+              ``"USGS/3DEP/10m_collection"``). Only for ``method="tc"``.
 
     Returns:
         ee.Image: Single-band binary mask (1 = matches, 0 = doesn't)
