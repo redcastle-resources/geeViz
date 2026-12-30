@@ -131,7 +131,7 @@ def test_wind_timelapse_draws_particles_and_toggles_off(live_map):
     lid = layer(page, "Wind TL")["id"]
     wait_for(page, "(n) => { const l = __delta.store.get().layers.find(x => x.name === n); return l && l.timelapse && l.timelapse.loaded; }", "Wind TL")
     key = "tl:" + lid
-    page.click(row_sel(page, "Wind TL") + " .tgl")
+    assert layer(page, "Wind TL")["visible"] is True  # added visible, so it opens on
     wait_for(page, "(k) => !!(window.geeVizWindParticles && geeVizWindParticles._adopted[k])", key, timeout=30)
     got = wait_paint(page, key)
     assert got["frames"] == 3 and got["running"]
@@ -194,7 +194,6 @@ def test_wind_layer_query_reports_speed_and_direction(live_map):
 def test_wind_timelapse_query_is_a_speed_and_direction_series(live_map):
     page = live_map(build_lapse)
     wait_for(page, "(n) => { const l = __delta.store.get().layers.find(x => x.name === n); return l && l.timelapse && l.timelapse.loaded; }", "Wind TL")
-    page.click(row_sel(page, "Wind TL") + " .tgl")
     page.mouse.click(*MAP_CENTER)  # geoView queries on a single click
     r = wait_results(page, "Wind TL")
     assert r["kind"] == "series", r
@@ -245,9 +244,8 @@ def _check_legend_and_sliders(page, name, key, units):
     )
     assert [b["label"] for b in box] == ["Particle opacity", "Wind speed opacity"], box
     assert box[0]["bottom"] <= box[1]["top"] and abs(box[0]["w"] - box[1]["w"]) < 1, box
-    # apart enough that the two 13 px handles do not touch, in a row taller
-    # than a one-slider row
-    assert box[1]["top"] - box[0]["bottom"] >= 8, box
+    # two 16 px sliders 2 px apart, in a row taller than a one-slider row
+    assert box[1]["top"] - box[0]["bottom"] == 2, box
     assert page.evaluate("(s) => document.querySelector(s + ' .lrow').getBoundingClientRect().height", sel) >= 34
     assert box[0]["v"] == str(round(l["particleOpacity"] * 100)), (box, l)
 
@@ -276,7 +274,6 @@ def test_wind_timelapse_legend_and_two_opacity_sliders(live_map):
     page = live_map(build_lapse)
     lid = layer(page, "Wind TL")["id"]
     wait_for(page, "(n) => { const l = __delta.store.get().layers.find(x => x.name === n); return l && l.timelapse && l.timelapse.loaded; }", "Wind TL")
-    page.click(row_sel(page, "Wind TL") + " .tgl")
     wait_paint(page, "tl:" + lid)
     _check_legend_and_sliders(page, "Wind TL", "tl:" + lid, "m/s")
     assert not page.delta_errors, page.delta_errors
@@ -309,7 +306,6 @@ def test_wind_timelapse_row_fills_as_its_tiles_load(live_map):
     page = live_map(build_lapse)
     lid = layer(page, "Wind TL")["id"]
     wait_for(page, "(n) => { const l = __delta.store.get().layers.find(x => x.name === n); return l && l.timelapse && l.timelapse.loaded; }", "Wind TL")
-    page.click(row_sel(page, "Wind TL") + " .tgl")
     wait_paint(page, "tl:" + lid)
     _wait_fill_full(page, "Wind TL")
     # the group record is not a layer to wind-particles.js

@@ -89,6 +89,8 @@ def test_elevation_is_read_at_30_m(page):
 
 
 def test_view_history(page):
+    # History starts once the layers have loaded and the map has rested.
+    page.wait_for_function("__delta.engine.history().length === 1", timeout=60000)
     go(page, -111.2, 40.9)
     go(page, -110.9, 41.1)
     # Back and forward are the buttons the shell already ships.

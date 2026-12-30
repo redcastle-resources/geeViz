@@ -51,7 +51,7 @@ def test_esri_layers_chart_the_view_without_earth_engine(live_map):
     assert lc["kind"] == "chart" and "Stable" in lc["data"]["columns"], lc["data"]["columns"]
     assert all(c for c in lc["data"]["colors"]), lc["data"]["colors"]
     fires = rs["Fires"]
-    assert fires["kind"] == "chart" and fires["data"]["yLabel"] == "Features"
+    assert fires["kind"] == "chart" and fires["data"]["yLabel"] == "% of features"
     assert any("/computeHistograms" in u for u in seen)
     assert no_ee(seen)
 

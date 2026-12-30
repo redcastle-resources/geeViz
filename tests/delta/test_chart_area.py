@@ -424,8 +424,10 @@ def test_csv_and_png_actions(page):
     for r, ext in [(lc, "csv"), (lc, "png"), (sk, "csv"), (sk, "png")]:
         card = '#results-mount .card-r[data-rid="%s"]' % r["id"]
         page.locator(card).scroll_into_view_if_needed()
+        # each button opens a row of formats
+        page.click(card + " [data-act=%s]" % ("table" if ext == "csv" else "png"))
         with page.expect_download(timeout=30000) as dl:
-            page.click(card + " [data-act=%s]" % ext)
+            page.click(card + " .dl-formats:not([hidden]) [data-format=%s]" % ext)
         path = dl.value.path()
         data = open(path, "rb").read()
         assert len(data) > 100, (r["kind"], ext)
@@ -436,10 +438,12 @@ def test_csv_and_png_actions(page):
                 # the on-screen legend is HTML, so the image draws Plotly's own
                 lay = page.evaluate("__pngLayouts[__pngLayouts.length - 1]")
                 assert lay["showlegend"] is True and lay["legend"]["orientation"] == "h", lay.get("legend")
-                # titled with the card title, then the area, years and unit
+                # titled with the card title, then the area, years and grid;
+                # the y axis names the unit
                 title = lay["title"]["text"]
                 assert title.startswith(r["title"]), title
-                assert r["data"]["areaLabel"] in title and "2015-2023" in title and r["data"]["yLabel"] in title, title
+                assert r["data"]["areaLabel"] in title and "2015-2023" in title and " m grid" in title, title
+                assert lay["yaxis"]["title"]["text"] == r["data"]["yLabel"], lay["yaxis"].get("title")
                 if os.environ.get("DELTA_PNG_OUT"):
                     open(os.environ["DELTA_PNG_OUT"], "wb").write(data)
             else:

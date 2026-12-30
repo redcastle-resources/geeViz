@@ -173,6 +173,97 @@ def _command_to_data(cmd):
     raise ValueError("Cannot put the map command {!r} in a map document".format(cmd))
 
 
+#: viz keys that color GeoJSON by its properties, read by georest
+_BY_PROPERTY = ("classProperty", "colorProperty", "styleProperty", "styles", "chartField")
+
+
+def _by_property(item, viz, name):
+    """``viz`` as georest completes it for GeoJSON colored by a property: the
+    legend its classes or ramp need (alerts colored by severity had one red
+    swatch), or ValueError for a property the features do not have."""
+    from georest.view._map import mapper as _GeorestMap
+    m = _GeorestMap()
+    m.addLayer(item, {k: v for k, v in viz.items() if k != "layerType"}, name)
+    return {**(m._doc["layers"][-1].get("viz") or {}), **({"opacity": viz["opacity"]} if "opacity" in viz else {})}
+
+
+def _geojson_extent(item):
+    """(bounds, drawn, shapeless) of GeoJSON data: its (w, s, e, n) or None,
+    and how many of its features have a shape and how many have none."""
+    box, drawn, shapeless = [180.0, 90.0, -180.0, -90.0], 0, 0
+
+    def _walk(c):
+        if not c:
+            return False
+        if isinstance(c[0], (int, float)):
+            box[0], box[1], box[2], box[3] = min(box[0], c[0]), min(box[1], c[1]), max(box[2], c[0]), max(box[3], c[1])
+            return True
+        return any([_walk(x) for x in c])
+
+    def _shape(g):
+        g = g or {}
+        return any([_shape(x) for x in g.get("geometries") or []]) or _walk(g.get("coordinates"))
+
+    item = item if isinstance(item, dict) else {}
+    kind = item.get("type")
+    for f in item.get("features") or [] if kind == "FeatureCollection" else [item] if kind else []:
+        if _shape(f.get("geometry") if f.get("type") == "Feature" else f):
+            drawn += 1
+        else:
+            shapeless += 1
+    return (tuple(box) if drawn else None), drawn, shapeless
+
+
+def _opening_view(doc):
+    """The command that opens a map document on its own layers, or None when
+    something already sets the view or no visible layer says where it is. A
+    GeoTIFF on a map nobody centered was a speck on the whole United States."""
+    if doc.get("view") or any(c[0] in ("setCenter", "centerObject", "synchronousCenterObject") for c in doc["commands"]):
+        return None
+    boxes = []
+    for layer in doc["layers"]:
+        source = layer.get("source") or {}
+        if layer.get("visible", True):
+            boxes.append(source.get("bounds") or _geojson_extent(source.get("geojson"))[0])
+    boxes = [b for b in boxes if b and len(b) == 4]
+    if not boxes:
+        return None
+    w, s, e, n = (f(b[i] for b in boxes) for i, f in enumerate((min, min, max, max)))
+    w, e = (w, e) if e - w >= 0.01 else ((w + e) / 2 - 0.005, (w + e) / 2 + 0.005)  # a point: its neighborhood
+    s, n = (s, n) if n - s >= 0.01 else ((s + n) / 2 - 0.005, (s + n) / 2 + 0.005)
+    return ["synchronousCenterObject", {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}]
+
+
+def _opens_over(doc):
+    """(w, s, e, n) a map document opens on, or None when its commands do not
+    say (a center with no zoom)."""
+    import math
+    zoom = None
+    for c in reversed(doc["commands"]):
+        if c[0] == "mapSetZoom" and zoom is None:
+            zoom = c[1]
+        elif c[0] in ("setCenter", "centerObject", "synchronousCenterObject"):
+            if c[0] == "setCenter":
+                lng, lat = float(c[1]), float(c[2])
+                zoom = zoom if zoom is not None else c[3] if len(c) > 3 else None
+                box = None
+            else:
+                box = _geojson_extent(c[1] if len(c) > 1 else None)[0]
+                if box is None:
+                    return None
+                lng, lat = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            shrink = math.cos(math.radians(lat))
+            if zoom is None:
+                if box is None:
+                    return None
+                # the closest zoom that fits the box in a map of about 1,280 by 700 pixels
+                across = max((box[2] - box[0]) / 5, (box[3] - box[1]) / shrink / 2.7, 1e-6)
+                zoom = min(max(math.floor(math.log2(360 / across)), 0), 21)
+            half = 360 / 2 ** zoom * 2.5  # a 1,280 px wide map, half of it
+            return (lng - half, lat - half * shrink, lng + half, lat + half * shrink)
+    return None
+
+
 def _write_map_document(run_dir, token, doc_json, now=None):
     """Write a geoView map's document beside the run scripts and return its
     path, removing documents not rewritten for a week.
@@ -459,6 +550,50 @@ import threading as _threading
 #: reported a map the user never saw. Override per call with
 #: ``export_html(max_bytes=...)`` or process-wide with GEEVIZ_EXPORT_MAX_MB.
 _EXPORT_MAX_BYTES_DEFAULT = 25 * 1024 * 1024
+#: Map document layers georest's view server draws, whose tiles or features a
+#: page without that server must carry (see mapper._baked).
+_GEOREST_SERVED = ("cog", "cog.timelapse", "tilearchive", "vector", "lidar.points")
+#: What a page itself takes beside its map document, generously.
+_EXPORT_PAGE_BYTES = 1024 * 1024
+#: The most that tiles put into a page add to it, and the longest reading them
+#: takes: past these a map is slow to open, or its tool call times out.
+_EXPORT_BAKE_BYTES = 12 * 1024 * 1024
+_EXPORT_BAKE_SECONDS = 45
+
+
+def _probe_result(name, url, what, hint="", method="GET", tries=3) -> dict:
+    """testLayers' answer for a layer the browser reads from a service: does
+    the service answer? An HTTP error is the layer's. A connection dropped or
+    timed out ``tries`` times is not: FEMA's server drops one in several from
+    a datacenter while it serves browsers, and one drop kept the flood zones
+    off a map. Those pass with a warning. A host that does not exist is an
+    error."""
+    import socket
+    import time
+    import urllib.error
+    import urllib.request
+    last = None
+    for i in range(tries):
+        if i:
+            time.sleep(i)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method=method), timeout=8) as r:
+                if r.status < 400:
+                    return {"name": name, "status": "ok", "error": None}
+                last = r.status
+        except urllib.error.HTTPError as e:
+            last = e.code
+            if e.code not in (429, 500, 502, 503, 504):
+                break  # its answer, not a busy moment
+        except Exception as e:
+            last = e
+            if isinstance(getattr(e, "reason", e), socket.gaierror):
+                return {"name": name, "status": "error", "error": f"{what} unreachable: {e}"}
+    if isinstance(last, int):
+        return {"name": name, "status": "error", "error": f"{what} returned HTTP {last}{hint}"}
+    return {"name": name, "status": "ok", "error": None, "warnings": [
+        f"The {what} did not answer from here ({last}). The viewer's browser asks it directly, so the layer may "
+        f"still draw: keep it, and tell the user it can be slow or missing for a while."]}
 
 
 def _export_max_bytes(explicit=None) -> int:
@@ -599,6 +734,14 @@ def _ee_viz_params(viz: dict) -> dict:
 
 #: viz keys that only the wind renderer reads (see addWindLayer).
 _WIND_ONLY_VIZ_KEYS = ("windSpeedOpacity", "directionConvention")
+
+
+def _is_vector_table(obj) -> bool:
+    """A GeoDataFrame, a GeoSeries or a table with a ``geometry`` column (or
+    anything else with ``__geo_interface__``), but nothing of Earth Engine's."""
+    if isinstance(obj, (ee.ComputedObject, dict)):
+        return False
+    return hasattr(obj, "__geo_interface__") or "geometry" in list(getattr(obj, "columns", ()))
 
 
 def _is_wind_timelapse_viz(viz: dict) -> bool:
@@ -1373,6 +1516,7 @@ class mapper:
         self._port_explicit = int(port) != int(self._DEFAULT_PORT)
         self.skin = _resolve_skin()
         self.layerNumber = 1
+        self.export_notes = []  # what the last export_html could only put in part into its page
         self.idDictList = []
         self.mapCommandList = []
         self.ee_run_name = "runGeeViz"
@@ -1458,7 +1602,15 @@ class mapper:
           or the matching ``ee.Reducer``, such as ``ee.Reducer.max()``);
         - a tile URL with ``{z}``, ``{x}`` and ``{y}``. Query shows the color under the click, and the
           ``classLegendDict`` class it matches;
-        - GeoJSON: a URL (``.geojson``, ``.json`` or ``f=geojson``, geoView skin), text, or a dict.
+        - GeoJSON: a URL (``.geojson``, ``.json`` or ``f=geojson``, geoView skin), text, or a dict;
+        - a GeoDataFrame, or a table with a ``geometry`` column, in any coordinate system (geoView skin);
+        - a GeoTIFF or COG (geoView skin): a path, a ``.tif`` URL, ``s3://`` or ``gs://``. One band takes ``min``,
+          ``max`` and ``palette`` (or the file's own classes); three take ``bands``, ``min`` and ``max``;
+        - a ``georest.cloud.stac`` search result, or one row of it (geoView skin), with ``bands`` named as the
+          catalog's assets (``["red", "green", "blue"]``);
+        - a vector file in any store (GeoParquet, GeoPackage, Shapefile, KML, ...), a Zarr store or NetCDF file
+          (``viz["variable"]``, ``viz["time"]``), a PMTiles archive, or a WMS, WMTS or OGC API Tiles service
+          (geoView skin).
 
         For a time-enabled ArcGIS image or map service, or an image collection, shown as a time lapse (one frame
         per time step), use ``addTimeLapse`` instead.
@@ -1637,9 +1789,11 @@ class mapper:
             kind, value = _classify(image, missing_tif_as_asset=True)
         if kind == "cog":
             return self._add_cog(value, viz, name, visible, opacity)
-        if kind in ("stac", "vector", "lidar", "tilearchive", "wms", "wmts", "ogctiles"):
+        if kind in ("stac", "vector", "lidar", "tilearchive", "wms", "wmts", "ogctiles", "multidim") or (
+                kind is None and _is_vector_table(image)):
             # not Earth Engine: a STAC result, a vector file or service, lidar, a
-            # tile archive or a map service, mapped by georest
+            # tile archive, a map service, a Zarr or NetCDF dataset or a
+            # GeoDataFrame, mapped by georest
             return self._add_georest(image, viz, name, visible, opacity)
         if kind == "esri":
             viz = dict(viz)
@@ -1754,6 +1908,14 @@ class mapper:
             viz.setdefault("windTileMin", WIND_TILE_MIN_MS)
             viz.setdefault("windTileMax", WIND_TILE_MAX_MS)
 
+        # A vector the browser draws itself (geeVector) reaches it as raw
+        # coordinates, which the map reads as longitude and latitude. One in
+        # another projection, such as sal.simple_buffer's square (EPSG:3857,
+        # in metres), was drawn nowhere and said nothing; its legend entry
+        # stayed. So it is sent in degrees, whatever its projection.
+        if viz.get("layerType") == "geeVector" and imageType == "FeatureCollection":
+            image = image.map(lambda f: ee.Feature(f).transform("EPSG:4326", 1))
+
         if not isinstance(image, dict):
             idDict["_ee_obj"] = image  # keep original for testLayers()
             idDict["_viz"] = dict(viz)  # keep original viz for testLayers()
@@ -1762,6 +1924,8 @@ class mapper:
             idDict["function"] = "addSerializedLayer"
         # Handle passing in geojson vector layers
         else:
+            if self.skin != "original" and "geojsonUrl" not in image and any(viz.get(k) is not None for k in _BY_PROPERTY):
+                viz = _by_property(image, viz, name)
             idDict["item"] = json.dumps(image)
             viz["layerType"] = "geoJSONVector"
             idDict["function"] = "addLayer"
@@ -1794,12 +1958,13 @@ class mapper:
         self.idDictList.append({"_is_cog": True, "_cog_layer": layer, "name": name,
                                 "visible": str(bool(visible)).lower()})
 
-    def _add_georest(self, obj, viz, name, visible, opacity):
+    def _add_georest(self, obj, viz, name, visible, opacity, timelapse=False):
         """Anything georest maps that is not Earth Engine (STAC results,
-        vector files and services in any format and store, lidar, PMTiles
-        and MBTiles, WMS, WMTS and OGC API Tiles), added by georest's own
-        Map.addLayer and kept as the map document layers it builds (served
-        by georest's view server in this process)."""
+        vector files and services in any format and store, GeoDataFrames,
+        lidar, Zarr and NetCDF, PMTiles and MBTiles, WMS, WMTS and OGC API
+        Tiles), added by georest's own Map.addLayer (or addTimeLapse) and
+        kept as the map document layers it builds (served by georest's view
+        server in this process)."""
         if self.skin == "original":
             raise ValueError('This layer is mapped by georest and needs the geoView skin: Map.setSkin("geoview").')
         from georest.view._map import mapper as _georest_mapper
@@ -1807,7 +1972,10 @@ class mapper:
         if name is None:
             name = f"Layer {self.layerNumber}"
             self.layerNumber += 1
-        gm.addLayer(obj, dict(viz or {}), name, visible, opacity=opacity)
+        if timelapse:
+            gm.addTimeLapse(obj, dict(viz or {}), name, visible)
+        else:
+            gm.addLayer(obj, dict(viz or {}), name, visible, opacity=opacity)
         for layer in gm._doc["layers"]:
             print("Adding layer: " + layer["name"])
             self.idDictList.append({"_is_cog": True, "_cog_layer": layer, "name": layer["name"],
@@ -2600,6 +2768,10 @@ class mapper:
         if _cog_items(image) is not None:
             # COGs, one per frame: drawn by georest's view server
             return self._add_cog(image, viz, name, visible, None, timelapse=True)
+        from georest.multidim import is_multidim as _is_multidim
+        if _is_multidim(image):
+            # a Zarr store, NetCDF or HDF5 file or xarray object: one frame per time step
+            return self._add_georest(image, viz, name, visible, None, timelapse=True)
         if isinstance(image, str):
             from georest.view._inputs import classify as _classify
             kind, value = _classify(image, missing_tif_as_asset=True)
@@ -2847,7 +3019,7 @@ class mapper:
                 lay = d["_cog_layer"]
                 _add(doc, lay["type"], lay["source"], viz=lay["viz"], name=name, visible=visible,
                      opacity=lay.get("opacity"))
-                has_cog = True
+                has_cog = has_cog or lay["type"] in _GEOREST_SERVED
             elif d.get("_is_esri"):
                 viz = json.loads(d["viz"])
                 options = viz.pop("esri", {})
@@ -2904,6 +3076,9 @@ class mapper:
             srv = _geoview_server()
             doc["cog"] = {"base": _colab_base(srv.port) or srv.base}
         doc["commands"] = [_command_to_data(c) for c in self.mapCommandList]
+        opening = _opening_view(doc)
+        if opening:
+            doc["commands"].insert(0, opening)
         doc["commands"].append(["setGlobal", "queryWindowMode", self.queryWindowMode])
         if self.turnOffLayersWhenTimeLapseIsOn is not None:
             doc["commands"].append(["setProperty", "turnOffLayersWhenTimeLapseIsOn", bool(self.turnOffLayersWhenTimeLapseIsOn)])
@@ -3179,6 +3354,58 @@ class mapper:
         """
         self.skin = _resolve_skin(name)
 
+    def _baked(self, doc, room):
+        """``doc`` with what georest's view server would serve put into it: a
+        hosted page is opened where this process's server (127.0.0.1) cannot
+        be reached, and stays after the process ends. A raster layer is baked
+        as deep as ``room`` bytes and _EXPORT_BAKE_SECONDS allow; closer in
+        than that it is drawn enlarged, and ``export_notes`` says from which
+        zoom."""
+        served = [lay for lay in doc["layers"] if lay["type"] in _GEOREST_SERVED]
+        if not served:
+            return doc
+        points = [lay["name"] for lay in served if lay["type"] == "lidar.points"]
+        if points:
+            raise ValueError(
+                f"{', '.join(map(repr, points))}: lidar points are read from this computer as the map moves, so a "
+                f"saved or hosted map cannot show them. Map a raster made from them instead "
+                f"(georest.lidar.rasters: canopy height, elevation), or their trees or footprints as vectors.")
+        from georest.view._bake import bake
+        deepest = {}
+        for lay in served:  # wind particles read u and v no deeper than their own ceiling
+            zooms = [z for z in (lay["source"].get("maxZoom"), lay["viz"].get("windMaxTileZoom")) if z is not None]
+            deepest[lay["id"]] = min(zooms) if zooms else None
+        baked = bake(doc, inline=True, max_bytes=room, max_seconds=_EXPORT_BAKE_SECONDS, view=_opens_over(doc))
+        for lay in baked["layers"]:
+            near = lay["source"].get("near")
+            if near and (near["of"] is None or near["features"] < near["of"]):
+                of = f" of {near['of']:,}" if near["of"] else ""
+                self.export_notes.append(f"{lay['name']!r} holds only its features around where the map opens "
+                                         f"({near['features']:,}{of}): tell the user that moving away shows none.")
+            without = lay["source"].get("without")
+            if without:
+                named = ", ".join(without[:6]) + (f" and {len(without) - 6} more" if len(without) > 6 else "")
+                self.export_notes.append(f"{lay['name']!r} was too large with all its fields: a click on it does not "
+                                         f"show {named}. To keep one, name it in viz['outFields'].")
+            if lay["id"] not in deepest or lay["type"] not in ("cog", "cog.timelapse", "tilearchive"):
+                continue
+            first = (lay["source"].get("frames") or [lay["source"]])[0]
+            if "baked" not in first:
+                raise ValueError(f"{lay['name']!r} starts too deep to put in a saved map (its first zoom alone is "
+                                 f"more tiles than the page may hold). Map a smaller area of it.")
+            top = first["baked"]["maxZoom"]
+            held = first["baked"].get("zooms") or {}
+            if held and None not in held.values():
+                self.export_notes.append(f"{lay['name']!r} is on this map only around where it opens: tell the user "
+                                         f"that moving away shows none of it.")
+            elif held and top > max(z for z, part in held.items() if part is None):
+                self.export_notes.append(f"{lay['name']!r} is in detail around where the map opens and coarse "
+                                         f"(zoom {max(z for z, part in held.items() if part is None)}) elsewhere.")
+            if deepest[lay["id"]] is not None and top < deepest[lay["id"]]:
+                self.export_notes.append(f"{lay['name']!r} is sharp to zoom {top}; closer in than that it is the "
+                                         f"same picture enlarged.")
+        return baked
+
     ######################################################################
     # Standalone HTML export for embedding in chat UIs / cloud-hosted viewers
     def export_html(
@@ -3207,6 +3434,11 @@ class mapper:
           before serving the HTML to the browser. This decouples token
           lifetime from artifact storage.
 
+        Layers georest draws (COGs, STAC scenes, Zarr and NetCDF, vector
+        files, tile archives) are put into the page itself, as deep as it
+        has room for; ``Map.export_notes`` then says which are sharp only to
+        some zoom.
+
         Args:
             output_path (str): Where to write the HTML file.
             asset_base (str): URL prefix where the geeView assets are
@@ -3234,23 +3466,32 @@ class mapper:
             self.turnOnInspector()
 
         run_js = self._build_run_js()
+        limit = _export_max_bytes(max_bytes)
+        self.export_notes = []
+        doc = self._build_document() if self.skin == "geoview" else None
+        if doc is not None:
+            room = _EXPORT_BAKE_BYTES
+            if limit:  # what the rest of the page leaves
+                room = min(room, max(0, limit - len(json.dumps(doc)) - _EXPORT_PAGE_BYTES))
+            doc = self._baked(doc, room)
 
         html = _export_page(run_js, self.skin, asset_base, token_placeholder,
                             token_time_placeholder, project_placeholder,
-                            auth_proxy_placeholder,
-                            doc=self._build_document() if self.skin == "geoview" else None)
+                            auth_proxy_placeholder, doc=doc)
 
         # Refuse a page that can never be delivered. Checked here, before
         # the write, so an oversized map fails as an error the caller sees
         # -- map_control returns it to the model -- instead of a file that
         # is written, reported as a success, and silently never shown.
-        limit = _export_max_bytes(max_bytes)
         size = len(html.encode("utf-8"))
         if limit and size > limit:
             heavy = sorted(
                 ((len(str(d.get("item", ""))), d.get("name", "?"))
                  for d in self.idDictList),
                 reverse=True)[:3]
+            if doc is not None:  # with what was put in for georest's layers
+                heavy = sorted(((len(json.dumps(lay["source"])), lay.get("name", "?")) for lay in doc["layers"]),
+                               reverse=True)[:3]
             listing = "; ".join(f"{n!r} {b / 1e6:.1f} MB" for b, n in heavy)
             raise ValueError(
                 f"This map would be {size / 1e6:.1f} MB, over the "
@@ -4206,11 +4447,17 @@ class mapper:
         # agent hand the user a map with nothing on it.
         view_bounds = None
         view_zoom = None  # the last setZoom after that center
+        opens_at = None  # or (lng, lat, zoom), from setCenter
         for cmd in reversed(getattr(self, "mapCommandList", [])):
             z = re.match(r"map\.setZoom\((\d+)\)", cmd)
             if z and view_zoom is None:
                 view_zoom = int(z.group(1))
                 continue
+            c = re.match(r"Map\.setCenter\(([-\d.eE]+),([-\d.eE]+),(\d+|null)\)", cmd)
+            if c:
+                opens_at = (float(c.group(1)), float(c.group(2)),
+                            view_zoom if view_zoom is not None else None if c.group(3) == "null" else int(c.group(3)))
+                break
             m = re.match(r"synchronousCenterObject\((.+)\)", cmd)
             if m:
                 try:
@@ -4236,6 +4483,125 @@ class mapper:
                 half = 2 * 360 / 2 ** view_zoom
                 view_bounds = (lng - half, lat - half * math.cos(math.radians(lat)),
                                lng + half, lat + half * math.cos(math.radians(lat)))
+
+        def _view_box():
+            """(w, s, e, n) of the view the map opens on, or None."""
+            if not opens_at or opens_at[2] is None:
+                return view_bounds
+            import math
+            lng, lat, zoom = opens_at
+            half = 360 / 2 ** zoom * 2.5  # a 1,280 px wide map, half of it
+            dlat = half * math.cos(math.radians(lat))
+            return (lng - half, lat - dlat, lng + half, lat + dlat)
+
+        def _cog_in_view(layer, entry):
+            """_in_view_warnings for a raster georest draws, from up to four of
+            its tiles over the view: nothing visible there, or all of it past
+            one end of its stretch. A Sentinel-2 scene whose catalog gives
+            reflectance as 0 to 1, drawn 0 to 3000, came out solid black and
+            passed."""
+            import threading
+            out = []
+
+            def _run():
+                try:
+                    import numpy as np
+                    from georest.view._bake import extent_zoom, tiles_covering
+                    plan = entry.plan
+                    w, s, e, n = layer["source"]["bounds"]
+                    box = _view_box()
+                    if box:
+                        w, s, e, n = max(w, box[0]), max(s, box[1]), min(e, box[2]), min(n, box[3])
+                    if plan.mode not in ("rgb", "palette", "classes") or w >= e or s >= n:
+                        return
+                    z = min(extent_zoom((w, s, e, n)), int(layer["source"].get("maxZoom", 24)))
+                    tiles = [entry.source.tile_array(z, x, y, plan.bands) for x, y in tiles_covering((w, s, e, n), z)[:4]]
+                    tiles = [np.ma.asarray(t) for t in tiles if t is not None]
+                    seen = [t.data[:, ~np.ma.getmaskarray(t).any(axis=0)].astype(float) for t in tiles]
+                    vals = np.concatenate(seen, axis=1) if seen else np.empty((1, 0))
+                    vals = vals[:, np.isfinite(vals).all(axis=0)]
+                    if plan.mode == "classes" and vals.size:
+                        vals = vals[:, np.isin(vals[0], list(plan.class_colors))]
+                    if not vals.size:
+                        out.append("No visible pixels where the map opens: every pixel of this layer there is empty "
+                                   "or in no class. Check before telling the user this layer shows something.")
+                        return
+                    if plan.mode == "classes" or plan.db or (plan.mode == "palette" and len(plan.palette) < 2):
+                        return
+                    lo, hi = np.array(plan.mins, float)[:, None], np.array(plan.maxs, float)[:, None]
+                    for past, end, bound in (((vals > hi).all(axis=0), "above", plan.maxs), ((vals < lo).all(axis=0), "below", plan.mins),
+                                             ((vals <= lo + (hi - lo) / 255).all(axis=0), "at or below", plan.mins)):
+                        if past.mean() >= 0.99:
+                            out.append(f"Nearly every pixel where the map opens is {end} this layer's stretch "
+                                       f"({'max' if end == 'above' else 'min'} {bound[0]:g}), so it draws as one flat "
+                                       f"color (values there: {vals.min():g} to {vals.max():g}). Set min and max to "
+                                       f"the values there (or, if it is truly mostly zero, such as rain on a dry "
+                                       f"day, viz['maskBelow']) before describing this layer.")
+                            return
+                except Exception:
+                    pass  # a check, never a failure
+
+            t = threading.Thread(target=_run, daemon=True)
+            t.start()
+            t.join(20)
+            return list(out)
+
+        def _opening_zoom():
+            """The zoom the map opens at (estimated when it is fitted to a
+            box), or None."""
+            if opens_at:
+                return opens_at[2]
+            if view_zoom is not None or view_bounds is None:
+                return view_zoom
+            import math
+            across = max(view_bounds[2] - view_bounds[0], 1e-6)
+            return math.floor(math.log2(360 * 5 / across))  # a 1,280 px wide map
+
+        def _too_far_out(svc, viz):
+            """A warning when the layer an ArcGIS service is asked for is drawn
+            only closer in than the map opens (its minScale), or None. FEMA's
+            flood zones draw from zoom 14 in: opened at 12 the map was empty
+            and nothing said why."""
+            import math
+            import re
+            import urllib.request
+            zoom = _opening_zoom()
+            if zoom is None:
+                return None
+            viz = json.loads(viz) if isinstance(viz, str) else dict(viz or {})
+            shown = str((viz.get("esri") or {}).get("layers") or viz.get("layers") or "")
+            own = re.search(r"/(?:MapServer|FeatureServer)/(\d+)$", svc.rstrip("/"), re.I)
+            ids = [] if own else re.findall(r"\d+", shown) if shown.startswith("show") else []
+            urls = [svc] if own else [f"{svc.rstrip('/')}/{i}" for i in ids[:5]]
+            deepest = 0
+            for u in urls:
+                try:
+                    with urllib.request.urlopen(f"{u}?f=json", timeout=8) as r:
+                        scale = float(json.loads(r.read()).get("minScale") or 0)
+                except Exception:
+                    return None  # not known: say nothing
+                if not scale or scale * (1 + 1e-6) >= 591657527.591555 / 2 ** zoom:
+                    return None  # this one draws
+                deepest = max(deepest, math.ceil(math.log2(591657527.591555 / scale) - 1e-5))
+            if not deepest:
+                return None
+            return (f"This service draws this layer only from zoom {deepest} in, and the map opens at zoom "
+                    f"{int(zoom)}: the user would see nothing. Open at zoom {deepest} or deeper, or tell the user "
+                    f"it appears on zooming in.")
+
+        def _out_of_view(bounds):
+            """A warning when a georest layer's ``bounds`` (w, s, e, n) are
+            nowhere in the view the map opens on: the user is shown a map
+            without the layer its legend names."""
+            if not bounds or len(bounds) != 4:
+                return []
+            view = _view_box()
+            if view is None or (bounds[0] <= view[2] and view[0] <= bounds[2]
+                                and bounds[1] <= view[3] and view[1] <= bounds[3]):
+                return []
+            return ["This layer is outside the view the map opens on: it covers "
+                    + ", ".join(f"{b:.2f}" for b in bounds) + " (west, south, east, north). Center the map on it, or "
+                    "check that it is the place asked about."]
 
         def _view_scale():
             """Sampling scale for view_bounds: ~256 px across, at least 30 m."""
@@ -4354,14 +4720,16 @@ class mapper:
             # modes: URL typo, service moved / retired, 401/403 for
             # tokenless secured services, DNS resolution failing.
             if idDict.get("_is_cog") and not str(idDict["_cog_layer"].get("type", "")).startswith("cog"):
-                return {"name": name, "status": "ok", "error": None}  # read by georest when drawn
+                away = _out_of_view(idDict["_cog_layer"]["source"].get("bounds"))
+                return {"name": name, "status": "ok", "error": None, **({"warnings": away} if away else {})}  # read by georest when drawn
             if idDict.get("_is_cog"):
                 # checked when it was added; still registered?
                 from georest.view._cogroutes import REGISTRY as _cog_registry
                 src = idDict["_cog_layer"]["source"]
                 ids = [f["id"] for f in src.get("frames", [])] or [src.get("id")]
                 if all(i in _cog_registry for i in ids):
-                    return {"name": name, "status": "ok", "error": None}
+                    away = _out_of_view(src.get("bounds")) or _cog_in_view(idDict["_cog_layer"], _cog_registry[ids[0]])
+                    return {"name": name, "status": "ok", "error": None, **({"warnings": away} if away else {})}
                 return {"name": name, "status": "error", "error": "COG no longer registered: add the layer again"}
             if idDict.get("_is_tile_url"):
                 # Plug in z=1, x=0, y=0 — the "world tile" — for a
@@ -4372,42 +4740,39 @@ class mapper:
                 _probe = (_tpl.replace("{z}", "1")
                               .replace("{x}", "0")
                               .replace("{y}", "0"))
-                try:
-                    import urllib.request as _ur, urllib.error as _ue
-                    _req = _ur.Request(_probe, method="HEAD")
-                    with _ur.urlopen(_req, timeout=8) as _rsp:
-                        if _rsp.status >= 400:
-                            return {"name": name, "status": "error",
-                                    "error": f"tile URL returned HTTP {_rsp.status} — check the template"}
-                except _ue.HTTPError as _he:
-                    return {"name": name, "status": "error",
-                            "error": f"tile URL returned HTTP {_he.code} — check the template"}
-                except Exception as _te:
-                    return {"name": name, "status": "error",
-                            "error": f"tile URL unreachable: {_te}"}
-                return {"name": name, "status": "ok", "error": None}
+                return _probe_result(name, _probe, "tile URL", " — check the template", method="HEAD")
             if idDict.get("_is_dynamic_esri") or idDict.get("_is_esri"):
                 # Esri service: probe the service metadata endpoint (for a
                 # dynamic layer, strip the ``/export?...bbox=`` we appended).
                 _bu = idDict.get("url") or idDict.get("_dyn_base_url_1", "")
                 import re as _re
                 _svc = _re.split(r"/export(?:Image)?\?", _bu)[0]
-                try:
-                    import urllib.request as _ur, urllib.error as _ue
-                    with _ur.urlopen(f"{_svc}?f=json", timeout=8) as _rsp:
-                        if _rsp.status >= 400:
-                            return {"name": name, "status": "error",
-                                    "error": f"MapServer returned HTTP {_rsp.status}"}
-                except _ue.HTTPError as _he:
-                    return {"name": name, "status": "error",
-                            "error": f"MapServer returned HTTP {_he.code}"}
-                except Exception as _te:
-                    return {"name": name, "status": "error",
-                            "error": f"MapServer unreachable: {_te}"}
-                return {"name": name, "status": "ok", "error": None}
+                result = _probe_result(name, f"{_svc}?f=json", "MapServer")
+                if result["status"] == "ok" and not result.get("warnings"):
+                    hidden = _too_far_out(_svc, viz if isinstance(viz, dict) and viz else idDict.get("viz"))
+                    if hidden:
+                        result["warnings"] = [hidden]
+                return result
             if ee_obj is None:
-                # GeoJSON layers — no ee object to test
-                return {"name": name, "status": "ok", "error": None}
+                # GeoJSON layers: nothing to ask a server, but a feature with
+                # no shape is not drawn (weather alerts issued for forecast
+                # zones have none: 17 alerts made an empty map that passed)
+                try:
+                    item = json.loads(idDict.get("item") or "{}")
+                    if "geojsonUrl" in item:
+                        return {"name": name, "status": "ok", "error": None}
+                    bounds, drawn, shapeless = _geojson_extent(item)
+                except Exception:
+                    return {"name": name, "status": "ok", "error": None}  # a check, never a failure
+                if not drawn:
+                    said = [f"Nothing is drawn: none of this layer's {shapeless} feature(s) has a shape. The user sees "
+                            "an empty map." if shapeless else "Nothing is drawn: this layer has no features."]
+                else:
+                    said = _out_of_view(bounds)
+                    if shapeless:
+                        said = [f"{shapeless} of this layer's {drawn + shapeless} features have no shape and are not "
+                                "on the map: say so, or get their shapes."] + said
+                return {"name": name, "status": "ok", "error": None, **({"warnings": said} if said else {})}
             # Build viz params for getMapId — only pass recognized keys
             map_viz = _ee_viz_params(viz)
             warnings = []

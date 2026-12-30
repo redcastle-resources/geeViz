@@ -51,9 +51,10 @@ def test_app_folders_are_read_and_can_override(tmp_path, monkeypatch):
     "name: nodesc",
 ])
 def test_malformed_front_matter_is_skipped(tmp_path, monkeypatch, front):
+    without = set(skills.list_skills())  # geeViz's and, when installed, georest's
     _write(tmp_path, "x", front)
     monkeypatch.setenv(skills.ENV_VAR, str(tmp_path))
-    assert set(skills.list_skills()) == {"fire"}
+    assert set(skills.list_skills()) == without
 
 
 def test_crlf_files_parse(tmp_path, monkeypatch):
@@ -66,8 +67,12 @@ def test_crlf_files_parse(tmp_path, monkeypatch):
 
 def test_the_index_is_one_line_per_skill():
     idx = skills.index_markdown()
-    assert idx.splitlines()[0].startswith("- `fire`: ")
-    assert len(idx.splitlines()) == len(skills.list_skills())
+    lines = idx.splitlines()
+    # Any skill may sort first (georest's `fia` now does); every line is one
+    # skill's bullet, and fire's is among them.
+    assert all(line.startswith("- `") and "`: " in line for line in lines)
+    assert any(line.startswith("- `fire`: ") for line in lines)
+    assert len(lines) == len(skills.list_skills())
 
 
 def test_the_instructions_carry_the_placeholder_and_both_readers_fill_it():
@@ -100,3 +105,14 @@ def test_the_fire_skill_shows_burn_change_as_it_really_is():
     assert shown.replace(" ", "") == real.replace(" ", "")
     for key in ("pre", "post", "dnbr", "severity", "perimeter", "info", "candidates", "dates", "viz", "names", "notes"):
         assert f"`{key}`" in body
+
+
+def test_a_georest_skill_uses_the_sessions_map():
+    """georest's skills import georest's own Map, for scripts. In a session,
+    layers added to that one are on a map map_control never shows."""
+    from geeViz.mcp import server
+    for name, s in skills.list_skills().items():
+        text = server.load_skill(name)
+        assert "from georest.view import Map" not in text, name
+        if "from georest.view import Map\n" in skills.load_skill(name):
+            assert text.startswith("**In this session:** `Map` is already defined")

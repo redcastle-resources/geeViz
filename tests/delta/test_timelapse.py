@@ -31,7 +31,6 @@ def build(Map, turn_off=True):
     )
     Map.addTimeLapse(lcms, {"autoViz": True}, "LCMS TL")
     ndvi = ee.ImageCollection(NDVI).filterDate("2018-01-01", "2021-01-01").select(["NDVI"])
-    # visible=True is ignored: timelapses start off, as the original.
     Map.addTimeLapse(ndvi, {"min": 0, "max": 9000, "palette": ["b5651d", "f7f7b5", "1a9641"]}, "NDVI TL", True)
     Map.addLayer(ee.Image("USGS/SRTMGL1_003"), {"min": 1000, "max": 4000}, "SRTM top")
     Map.setCenter(-111.6, 40.6, 9)
@@ -72,10 +71,13 @@ def page(live_map):
     p = live_map(lambda M: build(M, turn_off=False))
     wait_tl_loaded(p, "LCMS TL")
     wait_tl_loaded(p, "NDVI TL")
-    # Timelapses start off whatever Python's visible says.
-    assert layer(p, "LCMS TL")["visible"] is False and layer(p, "NDVI TL")["visible"] is False
-    assert not any(f["onMap"] for f in frames(p, "NDVI TL"))
+    # Both were added visible; one timelapse shows at a time, so the last one
+    # does, and turning the other on turns it off.
+    assert layer(p, "LCMS TL")["visible"] is False and layer(p, "NDVI TL")["visible"] is True
+    assert not any(f["onMap"] for f in frames(p, "LCMS TL"))
     p.click(row_sel(p, "LCMS TL") + " .tgl")
+    assert layer(p, "LCMS TL")["visible"] is True and layer(p, "NDVI TL")["visible"] is False
+    assert not any(f["onMap"] for f in frames(p, "NDVI TL"))
     return p
 
 
@@ -203,8 +205,12 @@ def test_toggle_during_load(live_map):
         page.wait_for_timeout(250)
     assert len(held) == 9, len(held)
     sel = row_sel(page, "LCMS TL")
-    # The toggle works while loading and records the choice: on, then off.
+    # It opens on. The toggle works while loading and records the choice:
+    # off, on, then off.
     assert layer(page, "LCMS TL")["timelapse"]["loaded"] is False
+    assert layer(page, "LCMS TL")["visible"] is True
+    assert layer(page, "LCMS TL")["loading"] is True
+    page.click(sel + " .tgl")
     assert layer(page, "LCMS TL")["visible"] is False
     assert layer(page, "LCMS TL")["loading"] is False, "an off timelapse does not report loading"
     page.click(sel + " .tgl")
@@ -212,7 +218,6 @@ def test_toggle_during_load(live_map):
     assert layer(page, "LCMS TL")["loading"] is True
     page.click(sel + " .tgl")
     assert layer(page, "LCMS TL")["visible"] is False
-    assert layer(page, "LCMS TL")["loading"] is False
     state["hold"] = False
     for r in held:
         r.continue_()
@@ -229,11 +234,16 @@ def test_turn_off_layers_when_timelapse_on(live_map):
     page = live_map(lambda M: build(M, turn_off=True))
     wait_tl_loaded(page, "LCMS TL")
     wait_tl_loaded(page, "NDVI TL")
+    # The map opens with the last timelapse on, so the layers are off; a layer
+    # turned on turns it off, and a timelapse turned on turns the layer off.
+    assert layer(page, "NDVI TL")["visible"] is True
+    assert layer(page, "SRTM")["visible"] is False
+    page.click(row_sel(page, "SRTM") + " .tgl")
     assert layer(page, "SRTM")["visible"] is True
+    assert layer(page, "NDVI TL")["visible"] is False
     page.click(row_sel(page, "LCMS TL") + " .tgl")
     assert layer(page, "LCMS TL")["visible"] is True
     assert layer(page, "SRTM")["visible"] is False
-    assert layer(page, "SRTM top")["visible"] is False
     page.click(row_sel(page, "NDVI TL") + " .tgl")
     assert layer(page, "NDVI TL")["visible"] is True
     # Only one timelapse at a time, as the original.
@@ -254,19 +264,18 @@ def test_turn_off_layers_when_timelapse_on(live_map):
 
     page2 = live_map(lambda M: build(M, turn_off=False))
     wait_tl_loaded(page2, "NDVI TL")
-    page2.click(row_sel(page2, "NDVI TL") + " .tgl")
     assert layer(page2, "NDVI TL")["visible"] is True
     assert layer(page2, "SRTM")["visible"] is True
 
 
 def test_unset_keeps_other_layers_on_and_stacks_in_list_order(live_map):
-    """Delta's default: a timelapse turned on leaves the other layers on, and
+    """Delta's default: a timelapse that is on leaves the other layers on, and
     its frames take its place in the list order (below the layer listed above
     it, above the one listed below)."""
     page = live_map(lambda M: build(M, turn_off=None))
     wait_tl_loaded(page, "NDVI TL")
     assert page.evaluate("__delta.store.get().turnOffLayersWhenTimeLapseIsOn") is False
-    page.click(row_sel(page, "NDVI TL") + " .tgl")
+    assert layer(page, "NDVI TL")["visible"] is True
     wait_for(page, "(id) => __delta.engine.layers.stats(id).frames.some(f => f.onMap)", layer(page, "NDVI TL")["id"])
     assert layer(page, "SRTM")["visible"] is True and layer(page, "SRTM top")["visible"] is True
     z = page.evaluate("__delta.engine.layers.zOrder().tiles")

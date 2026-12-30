@@ -160,6 +160,9 @@ def test_labels_above_timelapse_frames_and_wind(live_map):
     page = live_map(build_timelapse_and_wind)
     wait_for(page, "(n) => { const l = __delta.store.get().layers.find(x => x.name === n); return l && l.timelapse && l.timelapse.loaded; }", "NDVI TL", timeout=90)
     assert_last(page, "initial load")
+    # added visible, so it opens on; off and on again keeps the labels on top
+    page.click(row_sel(page, "NDVI TL") + " .tgl")
+    assert_last(page, "turning the timelapse off")
     page.click(row_sel(page, "NDVI TL") + " .tgl")
     wait_for(page, "(id) => __delta.engine.layers.stats(id).frames.some(f => f.onMap && f.opacity > 0)", layer(page, "NDVI TL")["id"])
     assert_last(page, "turning the timelapse on")

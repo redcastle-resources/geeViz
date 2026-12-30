@@ -50,6 +50,19 @@ try:
 except Exception as _preload_err:    # pragma: no cover - env dependent
     print(f"[geeViz MCP] numpy/pandas preload skipped: {_preload_err!r}",
           file=sys.stderr, flush=True)
+if sys.platform == "win32":
+    # scipy.linalg's Fortran libraries, first used by a tool call (an
+    # xarray DataArray, lidar, an interpolation), asked Windows about stdin
+    # while the main thread was reading it, and waited until the client's
+    # NEXT message arrived: the call timed out, and the one after it was
+    # fine. Only Windows, only over a pipe; loaded here, 0.5 s. A warm-up
+    # where scipy is installed, not a dependency: it is in an extra.
+    try:
+        import importlib as _importlib
+        _importlib.import_module("scipy.linalg")
+    except Exception as _preload_err:    # pragma: no cover - env dependent
+        print(f"[geeViz MCP] scipy preload skipped: {_preload_err!r}",
+              file=sys.stderr, flush=True)
 
 # ---------------------------------------------------------------------------
 # Audit hook — runtime-level defense that cannot be bypassed from Python.
@@ -213,6 +226,15 @@ if _SANDBOX_ENABLED:
         # (empty stdout, no namespace mutation, no file writes).
         return True
 
+    # Windows has no socketpair: Python makes one by connecting a socket to
+    # its own listener on 127.0.0.1, and every asyncio loop starts with one.
+    # The georest readers that run on asyncio (Zarr, NetCDF, PMTiles and
+    # GeoParquet by URL) were refused there as connections to this machine.
+    _socketpair_code = None
+    if sys.platform == "win32":
+        import socket as _socket
+        _socketpair_code = getattr(_socket.socketpair, "__code__", None)
+
     def _connect_refusal(args):
         """Why this socket.connect must be refused even from trusted code,
         or None.
@@ -232,8 +254,12 @@ if _SANDBOX_ENABLED:
           esriLib applies before delegating to it.
 
         Loopback stays open to other trusted libraries: kaleido talks to
-        its own local Chromium over it.
+        its own local Chromium over it. On Windows it is open to the
+        standard library's own ``socketpair`` too, which connects only to
+        the listener it just made.
         """
+        if _socketpair_code is not None and sys._getframe(2).f_code is _socketpair_code:
+            return None
         try:
             import ipaddress as _ip
             addr = args[1] if len(args) > 1 else None
@@ -1713,6 +1739,73 @@ def _read_example_source(filename, name, description=""):
     return json.dumps({"error": f"Unknown file type: {filename}"})
 
 
+#: georest modules that are not for calling from a block: its command line
+#: tools, its own MCP server, its tests' sample data and old import names.
+_GEOREST_NOT_API = ("georest.esri.cli", "georest.mcp", "georest.skills",
+                    "georest.sample_data", "georest.restesri", "georest.restusgs")
+
+
+def _georest_sources():
+    """``(module name, file, whether it is a package)`` of georest's public
+    modules, found on disk without importing any of them."""
+    try:
+        spec = importlib.util.find_spec("georest")
+    except (ModuleNotFoundError, ValueError):
+        return []
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    root = list(spec.submodule_search_locations)[0]
+    found = []
+    for folder, folders, files in os.walk(root):
+        folders[:] = sorted(d for d in folders if not d.startswith(("_", ".")))
+        parts = os.path.relpath(folder, root).replace("\\", "/").split("/")
+        package = ".".join(["georest"] + [p for p in parts if p != "."])
+        if "__init__.py" not in files:
+            folders[:] = []
+            continue
+        names = [(package, "__init__.py", True)] + [
+            (f"{package}.{f[:-3]}", f, False) for f in sorted(files)
+            if f.endswith(".py") and not f.startswith(("_", "test_"))]
+        found += [(name, os.path.join(folder, f), ispkg) for name, f, ispkg in names
+                  if not any(name == skip or name.startswith(skip + ".")
+                             for skip in _GEOREST_NOT_API)]
+    return found
+
+
+def _reexported_members(init_path):
+    """What a package's ``__init__`` offers from its own private modules:
+    ``georest.multidim.open_multidim`` is written in ``multidim/_open.py``."""
+    try:
+        with open(init_path, "r", encoding="utf-8") as f:
+            body = ast.parse(f.read()).body
+    except Exception:
+        return []
+    offered = {}  # private module -> {its name: the name it is offered under}
+    for node in body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            for a in node.names:
+                offered.setdefault(node.module or "", {})[a.name] = a.asname or a.name
+        elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "_LAZY" for t in node.targets):
+            # {"open_multidim": "._open"}: imported on first use.
+            for name, home in ast.literal_eval(node.value).items():
+                offered.setdefault(home.lstrip("."), {})[name] = name
+    found = []
+    for module, names in offered.items():
+        if not module.startswith("_"):
+            continue  # a public module, indexed as itself
+        source = os.path.join(os.path.dirname(init_path), *module.split(".")) + ".py"
+        found += [{**m, "name": names[m["name"]]} for m in _ast_extract_members(source)[0]
+                  if m["name"] in names and not names[m["name"]].startswith("_")]
+    return found
+
+
+def _import_name(fq):
+    """What to call a module in an answer: geeViz's by the short name its
+    REPL aliases follow, georest's by the path a block imports it from."""
+    return fq if fq.startswith("georest") else fq.rsplit(".", 1)[-1]
+
+
 def _build_module_tree():
     """Walk the geeViz package and build a searchable index using AST.
 
@@ -1773,42 +1866,36 @@ def _build_module_tree():
         fq_map[short] = modname
         fq_map[modname] = modname
 
-    # --- georest.usfs, behind the geeViz.fsInsights front door ---------
-    # The FIA and LCMS clients moved to georest; geeViz/fsInsights is now
-    # an __init__ that re-exports them, with no source of its own to walk.
-    # Index georest's modules under their real names, under the old
-    # geeViz.fsInsights.* names (search_codebase(name=
-    # "geeViz.fsInsights.fia.estimate") is what sessions ask), and by
-    # short name (module="fia"), so discovery finds the moved code.
-    try:
-        import georest.usfs as _usfs
-    except Exception:
-        _usfs = None
-    if _usfs is not None:
-        for importer, modname, ispkg in pkgutil.walk_packages(
-            _usfs.__path__, prefix="georest.usfs."
-        ):
-            leaf = modname.rsplit(".", 1)[-1]
-            if leaf.startswith("_") or leaf.startswith("test_"):
-                continue
-            try:
-                spec = importlib.util.find_spec(modname)
-            except (ModuleNotFoundError, ValueError):
-                continue
-            if spec is None or spec.origin is None:
-                continue
-            members, module_doc = _ast_extract_members(spec.origin)
-            entry = {"fq": modname, "mod": None, "file": spec.origin,
-                     "members": members,
-                     "doc": module_doc.split("\n")[0].strip() if module_doc else "",
-                     "is_pkg": ispkg, "module_doc": module_doc}
-            old_name = "geeViz.fsInsights." + modname[len("georest.usfs."):]
-            for key in (modname, old_name):
-                tree[key] = entry
-                fq_map[key] = modname
-            if leaf not in tree:
-                tree[leaf] = entry
-                fq_map[leaf] = modname
+    # --- georest, under its own names ----------------------------------
+    # run_code imports georest's modules directly (NWS alerts, lidar, NetCDF
+    # and Zarr, stream gauges), and this is where sessions look a function up
+    # first. Nothing of it was here but georest.usfs, so "netcdf", "lidar" and
+    # "streamflow" all answered 0 results: "it does not exist". Files are
+    # read where they lie, so the zero-import promise holds.
+    #
+    # The FIA and LCMS clients moved there from geeViz/fsInsights, which is
+    # now an __init__ that re-exports them: georest.usfs answers to the old
+    # names too (search_codebase(name="geeViz.fsInsights.fia.estimate") is
+    # what sessions ask).
+    for modname, path, ispkg in _georest_sources():
+        members, module_doc = _ast_extract_members(path)
+        if ispkg:
+            members += _reexported_members(path)
+        entry = {"fq": modname, "mod": None, "file": path,
+                 "members": members,
+                 "doc": module_doc.split("\n")[0].strip() if module_doc else "",
+                 "is_pkg": ispkg, "module_doc": module_doc}
+        keys = [modname]
+        if modname.startswith("georest.usfs."):
+            keys.append("geeViz.fsInsights." + modname[len("georest.usfs."):])
+        for key in keys:
+            tree[key] = entry
+            fq_map[key] = modname
+        # georest is in every REPL as itself; its short name is the package's.
+        leaf = modname.rsplit(".", 1)[-1]
+        if leaf not in tree:
+            tree[leaf] = entry
+            fq_map[leaf] = modname
 
     # --- Packages list their submodules -------------------------------
     # A package's spec.origin is its __init__.py, and a re-export-only
@@ -1818,7 +1905,8 @@ def _build_module_tree():
     # dead-ended into "this doesn't exist" when the truth was "its
     # contents are in submodules". Point the caller at them instead.
     for modname, entry in list(tree.items()):
-        if not entry.get("is_pkg") or entry.get("members"):
+        georest_pkg = modname.startswith("georest")
+        if not entry.get("is_pkg") or (entry.get("members") and not georest_pkg):
             continue
         subs = []
         for other, oe in tree.items():
@@ -1830,7 +1918,8 @@ def _build_module_tree():
             subs.append({"name": child, "type": "module",
                          "description": oe.get("doc", "")})
         if subs:
-            entry["members"] = sorted(subs, key=lambda d: d["name"])
+            entry["members"] = (entry["members"] if georest_pkg else []) + sorted(
+                subs, key=lambda d: d["name"])
 
     # --- Index examples (AST parse .py, JSON parse .ipynb) ---
     example_members = []
@@ -3303,7 +3392,11 @@ def _safe_write_file(filename: str, content: str, mode: str = "w",
         mode = "wb"
     elif isinstance(content, str):
         mode = "w"
-    kwargs = {"encoding": "utf-8"} if "b" not in mode else {}
+    # newline="": write the text exactly as given. pandas ends CSV lines
+    # with os.linesep, so on Windows to_csv() already holds "\r\n", and a
+    # text-mode file turned each "\n" into "\r\n" again: "\r\r\n", a blank
+    # row in Excel after every record.
+    kwargs = {"encoding": "utf-8", "newline": ""} if "b" not in mode else {}
     with open(full_path, mode, **kwargs) as f:
         f.write(content)
     return full_path
@@ -4550,19 +4643,22 @@ async def run_code(code: str, timeout: int = 120, reset: bool = False,
     # mapper instance with the module, breaking Map.addLayer/clearMap/etc.
     try:
         _tree = ast.parse(code)
-        _stripped = []
+        _stripped, _cut = [], False
         for node in _tree.body:
-            skip = False
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for alias in node.names:
-                    bound_name = alias.asname or alias.name.split(".")[-1]
-                    if bound_name in ("ee", "Map", "gv", "gil", "sal", "cl", "tl", "rl", "gm", "palettes", "save_file",
-                                      "load_upload", "list_uploads"):
-                        skip = True
-                        break
-            if not skip:
-                _stripped.append(node)
-        if len(_stripped) < len(_tree.body):
+                # Only those names: the line may import others too
+                # (``import pandas as pd, rasterio, ee``).
+                kept = [alias for alias in node.names
+                        if (alias.asname or alias.name.split(".")[-1]) not in (
+                            "ee", "Map", "gv", "gil", "sal", "cl", "tl", "rl", "gm", "palettes", "save_file",
+                            "load_upload", "list_uploads")]
+                if len(kept) < len(node.names):
+                    _cut = True
+                    if not kept:
+                        continue
+                    node.names = kept
+            _stripped.append(node)
+        if _cut:
             _tree.body = _stripped
             code = ast.unparse(_tree)
     except SyntaxError:
@@ -5705,7 +5801,7 @@ def _describe_method_match(matches, attr, module_name):
 
 @app.tool(annotations=_READ_ONLY)
 def search_codebase(query: str = "", name: str = "", module: str = "", session_id: str = None) -> str:
-    """Search geeViz — plus any module in the REPL namespace (ee, pandas, numpy, etc.).
+    """Search geeViz and georest — plus any module in the REPL namespace (ee, pandas, numpy, etc.).
 
     A unified introspection tool. Look up functions, classes, dicts,
     constants, viz params, band mappings, palettes, method signatures,
@@ -5718,6 +5814,9 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
       available, ``outputLib.charts`` / ``.thumbs`` / ``.reports``,
       etc.) — indexed via AST at startup, so no imports fire until you
       actually request a runtime value.
+    - Every georest module (weather, lidar, hazards, stream gauges, ArcGIS,
+      STAC, NetCDF / Zarr) by the path to import it from:
+      ``module="georest.noaa.nws"``.
     - Example scripts under ``geeViz/examples/`` — ``module="examples"``
       lists them, ``name="<script_name>"`` returns source.
     - Any module already loaded in the REPL namespace — that includes
@@ -5835,7 +5934,7 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                                         obj = cls
                                         for p in attr_path.split("."):
                                             obj = getattr(obj, p)
-                                        return json.dumps(_describe_object(obj, name=name, module_name=entry["fq"].rsplit(".", 1)[-1]))
+                                        return json.dumps(_describe_object(obj, name=name, module_name=_import_name(entry["fq"])))
                                     except AttributeError:
                                         pass
                 # ...or a class in a loaded module: "DataFrame.to_markdown"
@@ -5898,12 +5997,12 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                 if m["name"] == name:
                     # If AST captured the value, return it without importing
                     if "value" in m:
-                        result = {"name": name, "module": entry["fq"].rsplit(".", 1)[-1],
+                        result = {"name": name, "module": _import_name(entry["fq"]),
                                   "type": type(m["value"]).__name__, "value": _make_serializable(m["value"])}
                         return json.dumps(result)
                     # For functions/classes, return AST info without importing
                     if m["type"] in ("function", "class"):
-                        result = {"name": name, "module": entry["fq"].rsplit(".", 1)[-1], "type": m["type"]}
+                        result = {"name": name, "module": _import_name(entry["fq"]), "type": m["type"]}
                         if m.get("signature"):
                             result["signature"] = m["signature"]
                         if m.get("docstring"):
@@ -5914,7 +6013,7 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                             result["methods"] = m["methods"]
                         return json.dumps(result)
                     # Variable without literal value — return source expression if available
-                    result = {"name": name, "module": entry["fq"].rsplit(".", 1)[-1], "type": "variable"}
+                    result = {"name": name, "module": _import_name(entry["fq"]), "type": "variable"}
                     if "value" in m:
                         result["value"] = m["value"]
                     return json.dumps(result)
@@ -5948,7 +6047,7 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                         if cls:
                             obj = getattr(cls, name, None)
                             if obj:
-                                return json.dumps(_describe_object(obj, name=f"{m['name']}.{name}", module_name=entry["fq"].rsplit(".", 1)[-1]))
+                                return json.dumps(_describe_object(obj, name=f"{m['name']}.{name}", module_name=_import_name(entry["fq"])))
 
         # Check REPL namespace as last resort
         if name in ns:
@@ -6075,7 +6174,7 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                     # nothing about where it lives.
                     "module": fq, "name": mod_short, "type": "module",
                     "description": entry.get("doc", ""),
-                    "hint": f"search_codebase(module='{mod_short}') to list it",
+                    "hint": f"search_codebase(module='{_import_name(fq)}') to list it",
                 })
 
             for m in entry.get("members", []):
@@ -6096,10 +6195,10 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                         matching_methods = [meth for meth in m["methods"] if q in meth.lower()]
                         for meth in matching_methods:
                             results.append({"_rank": RANK_NAME,
-                                            "module": mod_short, "name": f"{m['name']}.{meth}", "type": "method",
+                                            "module": _import_name(fq), "name": f"{m['name']}.{meth}", "type": "method",
                                             "description": f"Method of {m['name']}"})
                     continue
-                r = {"_rank": rank, "module": mod_short, "name": m["name"], "type": m["type"]}
+                r = {"_rank": rank, "module": _import_name(fq), "name": m["name"], "type": m["type"]}
                 if m.get("description"):
                     r["description"] = m["description"]
                 if m.get("signature"):
@@ -6110,7 +6209,7 @@ def search_codebase(query: str = "", name: str = "", module: str = "", session_i
                     for meth in m["methods"]:
                         if q in meth.lower():
                             results.append({"_rank": RANK_NAME,
-                                            "module": mod_short, "name": f"{m['name']}.{meth}", "type": "method",
+                                            "module": _import_name(fq), "name": f"{m['name']}.{meth}", "type": "method",
                                             "description": f"Method of {m['name']}"})
 
         # Best matches first. Ties keep their discovery order, which is
@@ -6616,11 +6715,20 @@ def _map_control_inner(Map, act, sess, open_browser, filename, _mc_stdout):
         layer_count = len(Map.idDictList) if hasattr(Map, "idDictList") else 0
         print(f"Map exported with {layer_count} layer(s) to {os.path.basename(written_path)}.")
         _note_shown_map(sess, Map, _map_display_name(written_path), _map_file_of(written_path))
-        return json.dumps({
+        result = {
             "path": written_path,
             "layer_count": layer_count,
-                        "message": f"Map exported with {layer_count} layer(s) to {os.path.basename(written_path)}.",
-        })
+            "message": f"Map exported with {layer_count} layer(s) to {os.path.basename(written_path)}.",
+        }
+        # what the user will see that the model did not ask for: a raster
+        # sharp only to some zoom, a service that did not answer the test
+        notes = list(getattr(Map, "export_notes", []) or [])
+        notes += [f"{l['name']}: {w}" for l in passed for w in l.get("warnings") or []]
+        if notes:
+            result["notes"] = notes
+            for note in notes:
+                print(f"  NOTE: {note}")
+        return json.dumps(result)
 
     elif act == "export_layers_json":
         # Serialize all currently-added layers to a JSON file. A separate
@@ -6829,6 +6937,19 @@ def save_session(filename: str = "", format: str = "py",
 _NAMESPACE_BUILTINS = {"ee", "Map", "gv", "gil"}
 
 
+def _skill_for_session(text: str) -> str:
+    """A georest skill, written for a script, as it applies here: ``Map`` is
+    the session's, and importing georest's own would add the layers to a map
+    that map_control never shows."""
+    own = "from georest.view import Map\n"
+    if own not in text:
+        return text
+    return ("**In this session:** `Map` is already defined, and it is the map the user sees: never import another. "
+            "Where the code below ends with `Map.view()`, call `map_control` instead. A map in the chat cannot show "
+            "lidar points (`lidar.LidarPoints`): map the rasters, trees or crowns.\n\n"
+            + text.replace(own, ""))
+
+
 @app.tool(annotations=_READ_ONLY_OPEN)
 def load_skill(name: str) -> str:
     """Load a skill: the tested workflow for one kind of request.
@@ -6848,7 +6969,7 @@ def load_skill(name: str) -> str:
     from geeViz import skills as _skills
 
     try:
-        return _skills.load_skill(name)
+        return _skill_for_session(_skills.load_skill(name))
     except KeyError as e:
         return json.dumps({"error": str(e).strip("'\""),
                            "did_you_mean": _did_you_mean(name, _skills.list_skills())})

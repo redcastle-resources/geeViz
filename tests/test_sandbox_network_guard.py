@@ -45,6 +45,17 @@ class GeorestCannotReachInternalAddresses(unittest.TestCase):
             _fetch("http://169.254.169.254/computeMetadata/v1/"),
             "link-local addresses serve cloud metadata")
 
+    def test_an_asyncio_loop_is_not_a_connection_to_this_machine(self):
+        """Zarr, NetCDF, PMTiles and GeoParquet are read on asyncio, whose
+        loop on Windows starts with a socket pair made over 127.0.0.1: every
+        one of them was refused there. A listener of this machine still is."""
+        result, out = _run_under_sandbox(
+            "from georest import storage\n"
+            "fs = storage.filesystem('s3://a-bucket/a.zarr', {'anon': True})\n"
+            "print('loop ready')\n")
+        self.assertNotIn("may not connect", out, out[-2000:])
+        self.assertIn("loop ready", out, out[-2000:])
+
 
 if __name__ == "__main__":
     unittest.main()
