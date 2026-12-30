@@ -57,11 +57,11 @@ def test_layers_and_commands_become_a_document(m):
                  ["setGlobal", "yLabelMaxLength", 20], ["setProperty", "canReorderLayers", False],
                  ["setGlobal", "queryWindowMode", "sidePane"]):
         assert want in cmds, (want, cmds)
-    # the viewer writes name then accent (bold) with nothing between: "geeViz geoView"
-    assert doc["brand"]["name"] + doc["brand"]["accent"] == "geeViz geoView", doc["brand"]
-    assert doc["brand"]["accent"] == "geoView"
-    # geeViz maps keep the geeViz logo; georest's viewer shows its own otherwise
-    assert doc["brand"]["logo"] == "geeviz"
+    # the viewer writes name then accent (bold) with nothing between: "geoView",
+    # with georest's logo: the viewer is georest's, whoever drew the map
+    assert doc["brand"]["name"] + doc["brand"]["accent"] == "geoView", doc["brand"]
+    assert doc["brand"]["accent"] == "View"
+    assert doc["brand"]["logo"] == "georest"
 
 
 @pytest.mark.parametrize("cmd, want", [

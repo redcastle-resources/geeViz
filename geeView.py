@@ -3045,7 +3045,7 @@ class mapper:
         from urllib.parse import quote as _q, parse_qs as _pq
         from georest.view._document import add_layer as _add, new_document, validate
         doc = new_document()
-        doc["brand"] = {"name": "geeViz ", "accent": "geoView", "logo": "geeviz"}  # read as "geeViz geoView"
+        doc["brand"] = {"name": "geo", "accent": "View", "logo": "georest"}  # read as "geoView", georest's logo
         doc["ee"] = {
             "authProxyAPIURL": ("/ee-api/t/" + _q(tenant, safe="")) if tenant else None,
             "workloadTag": self._default_workload_tag(),
