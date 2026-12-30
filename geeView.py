@@ -1343,6 +1343,47 @@ def _ensure_server(port):
     return actual
 
 
+def _opening_tile(view_bounds, view_zoom=None):
+    """(x, y, z) of the tile at the middle of the view a map opens on.
+
+    Without a zoom, the one that fits the box on a map of about
+    1,280 x 720 px, whichever side is the tighter fit."""
+    import math
+    w, s, e, n = view_bounds
+    lng, lat = (w + e) / 2, max(-85.0, min(85.0, (s + n) / 2))
+    zoom = view_zoom
+    if zoom is None:
+        wide = max(e - w, 1e-6)
+        tall = max((n - s) / max(math.cos(math.radians(lat)), 0.01), 1e-6)
+        zoom = math.floor(min(math.log2(360 * 5 / wide), math.log2(360 * 2.8 / tall)))
+    zoom = int(max(0, min(zoom, 20)))
+    tiles = 2 ** zoom
+    x = int((lng + 180) / 360 * tiles) % tiles
+    y = min(tiles - 1, max(0, int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * tiles)))
+    return x, y, zoom
+
+
+def _tile_failure(e):
+    """(what went wrong, whether it says nothing about the layer) for an
+    exception from ``TileFetcher.fetch_tile``.
+
+    Only a refusal from Earth Engine itself means the layer cannot draw. A
+    busy server (429, 5xx, a time or memory limit) or a connection that
+    failed on the way says nothing about the layer, and failing it then
+    would refuse a map that draws."""
+    text = str(e) or e.__class__.__name__
+    http = e if hasattr(e, "status_code") else getattr(e, "__context__", None)
+    status = getattr(http, "status_code", None) or getattr(getattr(http, "resp", None), "status", None)
+    try:
+        status = int(status)
+    except (TypeError, ValueError):
+        status = None
+    busy = (not isinstance(e, ee.EEException)
+            or status == 429 or (status is not None and status >= 500)
+            or bool(_re_mod.search(r"timed? ?out|memory|too many requests|concurrent|quota|rate limit|deadline", text, _re_mod.I)))
+    return text, busy
+
+
 ######################################################################
 ######################################################################
 ######################################################################
@@ -4708,6 +4749,40 @@ class mapper:
                         f"describing this layer."]
             return []
 
+        def _tile_probe(fetcher):
+            """None, or ``_tile_failure`` of what went wrong fetching one real
+            tile where the map opens.
+
+            getMapId checks only that the expression is valid. Some images
+            pass it, pass the visibility sample above, and still fail on
+            every tile: an AskTerra benchmark built a MODIS NDVI class map
+            through ``.unmask(0)``, every tile came back 400 "Can't transform
+            (0.0,0.0)", export said PASS, and the agent told the user the map
+            was showing. A tile that is merely slow says nothing here; its
+            fetch is left to finish (or fail) on its own thread.
+            """
+            if fetcher is None:
+                return None
+            if view_bounds is not None:
+                x, y, zoom = _opening_tile(view_bounds, view_zoom)
+            elif opens_at and opens_at[2] is not None:
+                x, y, zoom = _opening_tile((opens_at[0], opens_at[1]) * 2, opens_at[2])
+            else:
+                return None
+            import threading
+            out = {}
+
+            def _run():
+                try:
+                    fetcher.fetch_tile(x=x, y=y, z=zoom)
+                except Exception as e:
+                    out["e"] = e
+
+            t = threading.Thread(target=_run, daemon=True)
+            t.start()
+            t.join(15)
+            return _tile_failure(out["e"]) if "e" in out else None
+
         def _test_layer(idx, idDict):
             ee_obj = idDict.get("_ee_obj")
             viz = idDict.get("_viz", {})
@@ -4805,6 +4880,25 @@ class mapper:
                 idDict["_tile_fetcher"] = map_id.get("tile_fetcher")
             except Exception as e:
                 return {"name": name, "status": "error", "error": str(e)}
+
+            # --- one real tile: getMapId passing does not mean tiles draw ---
+            tile = _tile_probe(idDict.get("_tile_fetcher"))
+            if tile:
+                tile_err, busy = tile
+                if busy:
+                    warnings.append(
+                        f"A test tile where the map opens failed with what looks like a capacity or "
+                        f"connection error ({tile_err}). This layer may draw slowly, in patches, or not "
+                        f"at all: check before telling the user it is showing.")
+                else:
+                    hint = ""
+                    if "transform" in tile_err.lower():
+                        hint = (" This usually means a step kept a footprint in the source's own "
+                                "projection (MODIS sinusoidal, for example), most often unmask(): "
+                                "use unmask(value, False), then test the layer again.")
+                    return {"name": name, "status": "error",
+                            "error": (f"getMapId succeeded, but Earth Engine refused to draw a tile where "
+                                      f"the map opens: {tile_err}. The user would see this layer blank.{hint}")}
 
             if not style_mode and isinstance(test_obj, ee.Image):
                 warnings.extend(_in_view_warnings(test_obj, map_viz,
